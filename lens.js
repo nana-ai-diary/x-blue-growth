@@ -25,6 +25,13 @@
   let autoFetchTimer = 0;
   let saveTimer = null;
   let timer = null;
+  let renderRaf = 0;
+  let lastRenderAt = 0;
+  let alignVer = 1;
+  let darkCache = null;
+  let darkCacheAt = 0;
+  let barStyleCache = null;
+  let hadReplyMarks = false;
   let mo = null;
 
   function extAlive() {
@@ -43,9 +50,11 @@
     try { clearInterval(autoFetchTimer); } catch {}
     try { clearTimeout(saveTimer); saveTimer = null; } catch {}
     try { clearTimeout(timer); timer = null; } catch {}
+    try { cancelAnimationFrame(renderRaf); renderRaf = 0; } catch {}
     try { mo?.disconnect(); } catch {}
     try { io?.disconnect(); } catch {}
     try { ioVis?.disconnect(); } catch {}
+    try { headerRO?.disconnect(); } catch {}
     try { cleanup(); } catch {}
   }
 
@@ -74,8 +83,11 @@
   // 自我计时:插件自己累计占用了多少主线程时间(毫秒),写到 <html data-fl-perf>,方便排查"是不是插件拖慢了页面"
   const perf = { packets: 0, bytes: 0, handleMs: 0, renderMs: 0, renders: 0, mutMs: 0, mutCalls: 0, since: Date.now() };
   let perfShown = "";
+  let lastPerfRenders = -1;
   perfTimer = setInterval(() => {
     if (!extAlive()) { stopLens(); return; }
+    if (!settings?.debug && perf.renders === lastPerfRenders) return;
+    lastPerfRenders = perf.renders;
     const s = JSON.stringify({
       ...perf,
       users: users.size,
@@ -89,7 +101,7 @@
       totalMs: Math.round(perf.handleMs + perf.renderMs + perf.mutMs),
     });
     if (s !== perfShown) { perfShown = s; document.documentElement.dataset.flPerf = s; }
-  }, 2000);
+  }, 5000);
 
   const users = new Map();      // handle -> user
   const tweetSeen = new Set();  // 去重,避免同一条推文重复累计
@@ -152,17 +164,23 @@
 
   function init() {
     if (!storage) { settings = P.mergeSettings(); flush(); return; }
-    // 第一性原理:启动时只读马上要用的。粉丝/关注库最多 5MB、粉丝数历史约 2MB,在每个 x.com 页面都整份读出来再解析,
-    // 会白白占主线程几百毫秒(量过:大库比空库首个徽标晚 ~280ms),而绝大多数页面根本用不到。
-    // 所以:粉丝/关注库只在粉丝/关注页(或第一次需要时)才读;历史等页面空闲时再读。
-    // v0.30 起:粉丝/关注库和粉丝数历史放在扩展自己的 IndexedDB(后台脚本管),按需按条读写,不再整份进出 chrome.storage
     if (onListPath()) ensureLists();
-    storage.get([SETTINGS_KEY, DOM_KEY], (res) => {
+    // 首屏优先只读轻量设置（<1KB）立刻渲染，避免被几百 KB 的 fl_dom 历史阻塞首屏出现速度
+    storage.get([SETTINGS_KEY], (res) => {
       settings = P.mergeSettings(res && res[SETTINGS_KEY]);
-      const saved = (res && res[DOM_KEY]) || {};
-      for (const h in saved) domScores.set(h, { ts: saved[h][0], s: saved[h][1], n: Object.values(saved[h][1]).reduce((a, b) => a + b, 0) });
-      applyDebug(); applyHtml();
+      applyDebug(); applyHtml(true);
       flush();
+      storage.get([DOM_KEY], (domRes) => {
+        const saved = (domRes && domRes[DOM_KEY]) || {};
+        let loaded = 0;
+        for (const h in saved) {
+          if (!domScores.has(h)) {
+            domScores.set(h, { ts: saved[h][0], s: saved[h][1], n: Object.values(saved[h][1]).reduce((a, b) => a + b, 0) });
+            loaded++;
+          }
+        }
+        if (loaded > 0) scheduleRender();
+      });
     });
     if (chrome.runtime && chrome.runtime.onMessage) {
       chrome.runtime.onMessage.addListener((msg) => {
@@ -184,10 +202,17 @@
   }
 
   // 把"隐藏别的插件的流速标"与主题落到 <html> 的类上,由样式表生效
-  function applyHtml() {
+  function applyHtml(forceTheme) {
     document.documentElement.classList.toggle("fl-hide-foreign", !!(settings && settings.enabled && settings.flow && settings.hideForeign));
     for (const s of ["l", "xl"]) document.documentElement.classList.toggle("fl-size-" + s, !!(settings && settings.flowSize === s));   // 流速标大小
-    document.documentElement.classList.toggle("fl-dark", isDarkBg());
+    const now = Date.now();
+    if (forceTheme || darkCache === null || now - darkCacheAt > 4000) {
+      const nextDark = isDarkBg();
+      if (darkCache !== nextDark) barStyleCache = null;
+      darkCache = nextDark;
+      darkCacheAt = now;
+      document.documentElement.classList.toggle("fl-dark", darkCache);
+    }
   }
 
   function flush() {
@@ -196,6 +221,15 @@
       if (item.kind === "ao") noteAO(item.ao);
       else if (item.kind === "dx") noteDx(item.dx);
       else enqueue(item.body, item.op);
+    }
+    // 首屏首批数据包直接同步处理一个 12ms 时间片，免去额外 setTimeout 延迟
+    if (queue.length && settings && settings.enabled) {
+      const t0 = performance.now();
+      while (queue.length && performance.now() - t0 < 12) {
+        const q = queue.shift();
+        if (q) handleMessage(q.body, q.op);
+      }
+      if (!queue.length) draining = false;
     }
     captureReward();
     if (/^\/i\/jf\/creators\/original_content_rewards/.test(location.pathname)) {
@@ -232,22 +266,40 @@
     if (a.classList.contains(cls) !== on) a.classList.toggle(cls, on);
     const needEdge = a.classList.contains("fl-vip") || a.classList.contains("fl-radar");
     if (!needEdge) {
-      a.classList.remove("fl-edge-out", "fl-edge-pad");
+      if (a.classList.contains("fl-edge-out") || a.classList.contains("fl-edge-pad")) {
+        a.classList.remove("fl-edge-out", "fl-edge-pad");
+      }
+      if (a.dataset.flEdgeVer) delete a.dataset.flEdgeVer;
       return;
     }
+    if (a.dataset.flEdgeVer === String(alignVer)) return;
+    if (renderCtx) {
+      renderCtx.stripeChecks.add(a);
+      return;
+    }
+    applyStripeEdge(a, readStripeEdge(a));
+  }
+
+  function readStripeEdge(a) {
     const padL = parseFloat(getComputedStyle(a).paddingLeft) || 0;
-    if (padL >= 10) {
-      a.classList.remove("fl-edge-out", "fl-edge-pad");
-      return;
-    }
+    if (padL >= 10) return { a, mode: "none" };
     const parent = a.parentElement;
     const ar = a.getBoundingClientRect();
     const pr = parent && parent.getBoundingClientRect();
     const gutter = pr ? ar.left - pr.left : 0;
     const ov = parent ? getComputedStyle(parent).overflowX : "hidden";
-    const useOut = gutter >= 10 && ov === "visible";
-    a.classList.toggle("fl-edge-out", useOut);
-    a.classList.toggle("fl-edge-pad", !useOut);
+    return { a, mode: gutter >= 10 && ov === "visible" ? "out" : "pad" };
+  }
+
+  function applyStripeEdge(a, res) {
+    if (!a || !res) return;
+    a.dataset.flEdgeVer = String(alignVer);
+    if (res.mode === "none") {
+      a.classList.remove("fl-edge-out", "fl-edge-pad");
+    } else {
+      a.classList.toggle("fl-edge-out", res.mode === "out");
+      a.classList.toggle("fl-edge-pad", res.mode === "pad");
+    }
   }
 
   function decorateRadar(article) {
@@ -378,8 +430,12 @@
   let draining = false;
   function drain() {
     if (!extAlive()) { stopLens(); return; }
+    if (!queue.length) { draining = false; return; }
     const t0 = performance.now();
-    do { const q = queue.shift(); handleMessage(q.body, q.op); } while (queue.length && performance.now() - t0 < 12);
+    while (queue.length && performance.now() - t0 < 12) {
+      const q = queue.shift();
+      if (q) handleMessage(q.body, q.op);
+    }
     scheduleRender();
     if (queue.length) setTimeout(drain, 0); else draining = false;
   }
@@ -1010,13 +1066,14 @@
     return false;
   }
 
-  function alignMetaRow(row, un, slotAnchor) {
-    if (!row || !slotAnchor) return;
+  function computeMetaRowMarginTop(row, un, slotAnchor) {
+    if (!row || !slotAnchor) return null;
     const sr = slotAnchor.getBoundingClientRect();
-    if (!sr.height) return;
+    if (!sr.height) return null;
     let textTop = Infinity;
     let textBottom = sr.top;
     for (const n of slotAnchor.querySelectorAll("a, span, time")) {
+      if (n.children.length > 0) continue;
       if (n.closest('button, [role="button"], .fl-badge, .fl-rd, .fl-flow, .x-local-interactions, .x-reply-counter')) continue;
       if (!n.textContent || !n.textContent.trim()) continue;
       const r = n.getBoundingClientRect();
@@ -1043,8 +1100,14 @@
       naturalGap = (sr.bottom - textBottom) + parentGap + slotMb;
     }
     const mt = Math.max(-16, Math.min(8, Math.round(targetGap - naturalGap)));
-    const v = `${mt}px`;
+    return `${mt}px`;
+  }
+
+  function alignMetaRow(row, un, slotAnchor) {
+    const v = computeMetaRowMarginTop(row, un, slotAnchor);
+    if (v === null) return;
     if (row.style.marginTop !== v) row.style.marginTop = v;
+    row.dataset.xAlignVer = String(alignVer);
   }
 
   function ensureMetaRow(anchor) {
@@ -1061,20 +1124,23 @@
     if (row && row.classList.contains("x-meta-row") && !row.children.length) row.remove();
   }
 
-  function placeBelow(un, badge) {
-    const anchor = verticalSlotAnchor(un, un.closest(ARTICLE_SEL));
+  let renderCtx = null;
+
+  function placeBelow(un, badge, preSlotAnchor) {
+    const anchor = preSlotAnchor || verticalSlotAnchor(un, un.closest(ARTICLE_SEL));
     if (!anchor) return null;
     const row = ensureMetaRow(anchor);
     if (!row) return null;
     row.append(badge);
-    alignMetaRow(row, un, anchor);
+    if (renderCtx) renderCtx.metaAligns.push({ row, un, slotAnchor: anchor });
+    else alignMetaRow(row, un, anchor);
     return row;
   }
 
-  function decorateTweet(un) {
+  function decorateTweet(un, preArt, preSlotAnchor) {
     const handle = handleOf(un);
     if (!handle || !users.has(handle)) return;
-    const art = un.closest(ARTICLE_SEL);
+    const art = preArt || un.closest(ARTICLE_SEL);
     if (art && [...art.querySelectorAll(".fl-badge")].some((b) => isOther(b) && b.closest(ARTICLE_SEL) === art)) {
       const prev = placed.get(un);
       if (prev) {
@@ -1088,9 +1154,12 @@
     const sig = sigOf(handle, false);
     const rec = placed.get(un);
     if (rec && rec.badge.isConnected && rec.sig === sig) {
-      if (rec.line && rec.line.classList.contains("x-meta-row")) {
-        const anchor = verticalSlotAnchor(un, un.closest(ARTICLE_SEL));
-        if (anchor) alignMetaRow(rec.line, un, anchor);
+      if (rec.line && rec.line.classList.contains("x-meta-row") && rec.line.dataset.xAlignVer !== String(alignVer)) {
+        const anchor = preSlotAnchor || rec.line.previousElementSibling || verticalSlotAnchor(un, art);
+        if (anchor) {
+          if (renderCtx) renderCtx.metaAligns.push({ row: rec.line, un, slotAnchor: anchor });
+          else alignMetaRow(rec.line, un, anchor);
+        }
       }
       return;
     }
@@ -1107,15 +1176,14 @@
     if (!built) return;
     let line = null;
     if (settings.layout === "below") {
-      line = placeBelow(un, built.wrap);
+      line = placeBelow(un, built.wrap, preSlotAnchor);
       if (!line) un.append(built.wrap);
     } else {
       un.append(built.wrap);
       // 自动:放进去之后名字被挤省略了,就挪到下一行(只判断这一次,不来回挪)
-      const art = un.closest(ARTICLE_SEL);
       const corner = art && art.querySelector(".fl-flow-c");
       const hitsCorner = corner && built.wrap.getBoundingClientRect().right > corner.getBoundingClientRect().left && built.wrap.getBoundingClientRect().left < corner.getBoundingClientRect().right;
-      if (settings.layout === "auto" && (crowded(un, built.wrap) || hitsCorner)) line = placeBelow(un, built.wrap);
+      if (settings.layout === "auto" && (crowded(un, built.wrap) || hitsCorner)) line = placeBelow(un, built.wrap, preSlotAnchor);
     }
     placed.set(un, { badge: built.wrap, line, sig });
   }
@@ -1142,21 +1210,38 @@
       && !inOwnSub(a, article, `${QUOTE_OR_CARD_SEL}, ${POST_TEXT_SEL}`);
   }
 
+  const artTidCache = new WeakMap();
+
+  function cachedTweetId(article) {
+    const c = artTidCache.get(article);
+    if (c && c.link && c.link.isConnected && article.contains(c.link) && c.link.getAttribute("href") === c.href) {
+      return c.id;
+    }
+    return null;
+  }
+
+  function rememberTweetId(article, link, id) {
+    if (article && link && id) artTidCache.set(article, { link, href: link.getAttribute("href"), id });
+    return id;
+  }
+
   function tweetIdAny(article) {
     if (!article) return null;
+    const hit = cachedTweetId(article);
+    if (hit) return hit;
     const extractId = (a) => a.getAttribute("href")?.match(/\/status\/(\d+)/)?.[1] || null;
     const links = [...article.querySelectorAll('a[href*="/status/"]')].filter((a) => isOwnStatusLink(article, a));
     const preferred = links.find((a) => a.matches('[id$="-time"], .x-link.inline-flex.w-fit') || a.querySelector("time"));
     if (preferred) {
       const id = extractId(preferred);
-      if (id) return id;
+      if (id) return rememberTweetId(article, preferred, id);
     }
     const exact = links.find((a) => /^\/(?:[a-z0-9_]{1,15}|i\/web)\/status\/\d+\/?$/i.test(a.pathname || a.getAttribute("href") || ""));
     if (exact) {
       const id = extractId(exact);
-      if (id) return id;
+      if (id) return rememberTweetId(article, exact, id);
     }
-    for (const a of links) { const id = extractId(a); if (id) return id; }
+    for (const a of links) { const id = extractId(a); if (id) return rememberTweetId(article, a, id); }
     const urlId = location.pathname.match(/\/status\/(\d+)/)?.[1];
     if (urlId && isTopPost(article)) {
       if (article.querySelector('a[href*="/analytics"], [id$="-counts"], [role="group"], time, [data-testid="tweetText"], div.whitespace-pre-wrap.wrap-anywhere.text-primary')) {
@@ -1167,14 +1252,16 @@
   }
 
   function tweetIdOf(article) {
+    const hit = cachedTweetId(article);
+    if (hit && tweetInfo.has(hit)) return hit;
     const idOf = (a) => { const m = a.getAttribute("href")?.match(/\/status\/(\d+)/); return m && tweetInfo.has(m[1]) ? m[1] : null; };
     const links = [...article.querySelectorAll('a[href*="/status/"]')].filter((a) => isOwnStatusLink(article, a));
     const preferred = links.find((a) => a.matches('[id$="-time"], .x-link.inline-flex.w-fit') || a.querySelector("time"));
     if (preferred) {
       const id = idOf(preferred);
-      if (id) return id;
+      if (id) return rememberTweetId(article, preferred, id);
     }
-    for (const a of links) { const id = idOf(a); if (id) return id; }
+    for (const a of links) { const id = idOf(a); if (id) return rememberTweetId(article, a, id); }
     const urlId = location.pathname.match(/\/status\/(\d+)/)?.[1];
     if (urlId && tweetInfo.has(urlId) && isTopPost(article)) {
       if (article.querySelector('a[href*="/analytics"], [id$="-counts"], [role="group"], time, [data-testid="tweetText"], div.whitespace-pre-wrap.wrap-anywhere.text-primary')) {
@@ -1184,33 +1271,36 @@
     return null;
   }
 
-  function findGrokButton(article, row, un) {
+  function findGrokButton(article, row, un, preBar) {
     if (!article) return null;
-    const artRect = article.getBoundingClientRect();
-    const unRect = un ? un.getBoundingClientRect() : null;
-    const rowRect = row ? row.getBoundingClientRect() : null;
-    const bar = findActionBar(article);
+    const bar = preBar !== undefined ? preBar : findActionBar(article);
+    let artRect = null;
+    let maxBottom = 0;
+    const ensureRects = () => {
+      if (artRect) return;
+      artRect = article.getBoundingClientRect();
+      const unRect = un ? un.getBoundingClientRect() : null;
+      maxBottom = unRect && unRect.height > 0 ? unRect.bottom + 48 : artRect.top + 110;
+    };
     const inOwnHeader = (el) => {
       if (el.closest(ARTICLE_SEL) !== article) return false;
       if (inOwnSub(el, article, `${QUOTE_OR_CARD_SEL}, ${POST_TEXT_SEL}, [role="group"], [id$="-counts"]`)) return false;
       if (bar && (bar === el || bar.contains(el))) return false;
       if (un && un.contains(el)) return false;
       if (el.closest('a[href*="/status/"]')) return false;
-      if (row && !row.contains(el)) return false;
-      if (!row) {
-        const r = el.getBoundingClientRect();
-        const maxBottom = rowRect && rowRect.height > 0
-          ? rowRect.bottom + 24
-          : (unRect && unRect.height > 0 ? unRect.bottom + 48 : artRect.top + 110);
-        if (maxBottom > 0 && r.top > maxBottom) return false;
-      }
+      if (row) return row.contains(el);
+      ensureRects();
+      const r = el.getBoundingClientRect();
+      if (maxBottom > 0 && r.top > maxBottom) return false;
       return true;
     };
     const scope = row || article;
     for (const btn of scope.querySelectorAll('button, [role="button"], a[href*="grok" i]')) {
       if (!inOwnHeader(btn) || isOurs(btn)) continue;
-      const rect = btn.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) continue;
+      if (!row) {
+        const rect = btn.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+      }
       const aria = [
         btn.getAttribute("aria-label") || "",
         btn.getAttribute("title") || "",
@@ -1228,6 +1318,8 @@
     if (more) {
       const btns = [...scope.querySelectorAll('button, [role="button"]')].filter((b) => {
         if (isOurs(b) || !inOwnHeader(b)) return false;
+        if (row) return true;
+        ensureRects();
         const r = b.getBoundingClientRect();
         return r.width > 0 && r.height > 0 && r.top <= artRect.top + 120;
       });
@@ -1236,7 +1328,7 @@
         const candidate = btns[idx - 1];
         const label = (candidate.getAttribute("aria-label") || "") + " " + (candidate.getAttribute("title") || "");
         if (!/mute|静音|靜音|关闭声音|follow|关注|關注|subscribe|订阅|verified|认证/i.test(label)
-            && Math.abs(candidate.getBoundingClientRect().top - more.getBoundingClientRect().top) <= 24) {
+            && (row || Math.abs(candidate.getBoundingClientRect().top - more.getBoundingClientRect().top) <= 24)) {
           return candidate;
         }
       }
@@ -1246,9 +1338,12 @@
   }
 
   const VIEW_RX = /(\d[\d.,]*(?:\s*[KkMm万wW])?)\s*(?:views?|次\s*观看|次\s*觀看|次\s*浏览|次\s*查看|观看|觀看|浏览|查看)/i;
+  const viewsDomMiss = new WeakMap();
 
   function viewsFromDom(article) {
     if (!article) return null;
+    const missAt = viewsDomMiss.get(article);
+    if (missAt && Date.now() - missAt < 2500) return null;
     for (const el of article.querySelectorAll('[id$="-counts"], [role="group"][aria-label], [data-engagement-action="generic"] button, a[href*="/analytics"], button[aria-label], button.x-engagement-button')) {
       if (el.closest(ARTICLE_SEL) !== article || el.closest(QUOTE_OR_CARD_SEL)) continue;
       const aria = el.getAttribute("aria-label") || "";
@@ -1265,15 +1360,18 @@
         if (direct !== null) return direct;
       }
     }
-    for (const el of article.querySelectorAll("a, span, div")) {
-      if (el.closest(ARTICLE_SEL) !== article || el.closest(QUOTE_OR_CARD_SEL) || el.closest(POST_TEXT_SEL)) continue;
-      if (el.querySelector("article")) continue;
-      const t = (el.textContent || "").replace(/\s+/g, " ").trim();
-      if (!t || t.length > 80) continue;
-      const m = t.match(/(?:^|[·•|\s])(\d[\d.,]*(?:\s*[KkMm万wW])?)\s*(?:次?\s*观看|次?\s*觀看|次?\s*浏览|次?\s*查看|views?)(?:\b|$)/i);
-      const parsed = m && P.parseCount(m[1]);
-      if (parsed !== null) return parsed;
+    if (location.pathname.includes("/status/")) {
+      for (const el of article.querySelectorAll("a, span, div")) {
+        if (el.closest(ARTICLE_SEL) !== article || el.closest(QUOTE_OR_CARD_SEL) || el.closest(POST_TEXT_SEL)) continue;
+        if (el.querySelector("article")) continue;
+        const t = (el.textContent || "").replace(/\s+/g, " ").trim();
+        if (!t || t.length > 80) continue;
+        const m = t.match(/(?:^|[·•|\s])(\d[\d.,]*(?:\s*[KkMm万wW])?)\s*(?:次?\s*观看|次?\s*觀看|次?\s*浏览|次?\s*查看|views?)(?:\b|$)/i);
+        const parsed = m && P.parseCount(m[1]);
+        if (parsed !== null) return parsed;
+      }
     }
+    viewsDomMiss.set(article, Date.now());
     return null;
   }
 
@@ -1313,7 +1411,29 @@
     return cur?.parentElement === bar ? cur : null;
   }
 
+  function applyCachedBarStyle(chip, st) {
+    if (st.fontFamily) chip.style.fontFamily = st.fontFamily;
+    if (st.fontSize) chip.style.fontSize = st.fontSize;
+    if (st.fontWeight) chip.style.fontWeight = st.fontWeight;
+    if (st.lineHeight) chip.style.lineHeight = st.lineHeight;
+    if (st.letterSpacing && st.letterSpacing !== "normal") chip.style.letterSpacing = st.letterSpacing;
+    if (st.color) chip.style.setProperty("--fl-view-color", st.color);
+    const ownSvg = chip.querySelector("svg");
+    if (ownSvg && st.svgSize) {
+      ownSvg.setAttribute("width", String(st.svgSize));
+      ownSvg.setAttribute("height", String(st.svgSize));
+      ownSvg.style.width = `${st.svgSize}px`;
+      ownSvg.style.height = `${st.svgSize}px`;
+    }
+    chip.dataset.flStyled = "num";
+  }
+
   function syncViewStyleFromBar(bar, chip) {
+    if (chip.dataset.flStyled === "num") return;
+    if (barStyleCache && barStyleCache.dark === darkCache) {
+      applyCachedBarStyle(chip, barStyleCache);
+      return;
+    }
     const siblings = [...bar.querySelectorAll('button.x-engagement-button, [data-engagement-action] button, [role="button"]')]
       .filter((b) => !isOurs(b) && b.getClientRects().length);
     if (!siblings.length) return;
@@ -1335,57 +1455,113 @@
       || refBtn;
     const cs = getComputedStyle(textEl);
     const bcs = getComputedStyle(refBtn);
-    if (cs.fontFamily) chip.style.fontFamily = cs.fontFamily;
-    if (cs.fontSize) chip.style.fontSize = cs.fontSize;
-    if (cs.fontWeight) chip.style.fontWeight = cs.fontWeight;
-    if (cs.lineHeight) chip.style.lineHeight = cs.lineHeight;
-    if (cs.letterSpacing && cs.letterSpacing !== "normal") chip.style.letterSpacing = cs.letterSpacing;
     const col = cs.color || bcs.color;
-    if (col && col !== "rgba(0, 0, 0, 0)" && col !== "transparent") chip.style.setProperty("--fl-view-color", col);
     const refSvg = refBtn.querySelector("svg");
-    const ownSvg = chip.querySelector("svg");
-    if (refSvg && ownSvg) {
+    let svgSize = 18;
+    if (refSvg) {
       const r = refSvg.getBoundingClientRect();
-      const size = r.width >= 14 && r.width <= 22 ? Math.round(r.width * 10) / 10 : 18;
-      ownSvg.setAttribute("width", String(size));
-      ownSvg.setAttribute("height", String(size));
-      ownSvg.style.width = `${size}px`;
-      ownSvg.style.height = `${size}px`;
+      svgSize = r.width >= 14 && r.width <= 22 ? Math.round(r.width * 10) / 10 : 18;
     }
+    const st = {
+      dark: darkCache,
+      fontFamily: cs.fontFamily || "",
+      fontSize: cs.fontSize || "",
+      fontWeight: cs.fontWeight || "",
+      lineHeight: cs.lineHeight || "",
+      letterSpacing: cs.letterSpacing || "",
+      color: col && col !== "rgba(0, 0, 0, 0)" && col !== "transparent" ? col : "",
+      svgSize,
+    };
+    applyCachedBarStyle(chip, st);
     chip.dataset.flStyled = mode;
+    if (mode === "num") barStyleCache = st;
   }
 
-  function decorateGrokViews(article) {
+  function warmBarStyle(bar) {
+    if (!bar || (barStyleCache && barStyleCache.dark === darkCache)) return;
+    const siblings = [...bar.querySelectorAll('button.x-engagement-button, [data-engagement-action] button, [role="button"]')]
+      .filter((b) => !isOurs(b) && b.getClientRects().length);
+    if (!siblings.length) return;
+    const isToggled = (b) => {
+      const tid = (b.getAttribute("data-testid") || "").toLowerCase();
+      if (tid === "unlike" || tid === "unretweet" || tid === "removebookmark") return true;
+      return b.getAttribute("aria-pressed") === "true";
+    };
+    const neutralSiblings = siblings.filter((b) => !isToggled(b));
+    const pool = neutralSiblings.length ? neutralSiblings : siblings;
+    const replyBtn = pool.find((b) => b.matches('[data-engagement-action="reply"], [data-testid="reply"]') || b.closest('[data-engagement-action="reply"]'));
+    const numBtn = pool.find((b) => /\d/.test(b.textContent || "")) || replyBtn;
+    const refBtn = replyBtn || numBtn || pool[0];
+    const textEl = (numBtn && [...numBtn.querySelectorAll("span, div")].find((el) => !el.children.length && /\d/.test(el.textContent || "")))
+      || [...refBtn.querySelectorAll("span, div")].find((el) => !el.children.length && /\d/.test(el.textContent || ""))
+      || refBtn.querySelector("span")
+      || refBtn;
+    const cs = getComputedStyle(textEl);
+    const bcs = getComputedStyle(refBtn);
+    const col = cs.color || bcs.color;
+    const refSvg = refBtn.querySelector("svg");
+    let svgSize = 18;
+    if (refSvg) {
+      const r = refSvg.getBoundingClientRect();
+      svgSize = r.width >= 14 && r.width <= 22 ? Math.round(r.width * 10) / 10 : 18;
+    }
+    if (numBtn) {
+      barStyleCache = {
+        dark: darkCache,
+        fontFamily: cs.fontFamily || "",
+        fontSize: cs.fontSize || "",
+        fontWeight: cs.fontWeight || "",
+        lineHeight: cs.lineHeight || "",
+        letterSpacing: cs.letterSpacing || "",
+        color: col && col !== "rgba(0, 0, 0, 0)" && col !== "transparent" ? col : "",
+        svgSize,
+      };
+    }
+  }
+
+  function decorateGrokViews(article, preBar) {
     const allViews = [...article.querySelectorAll(".fl-grok-views")];
     const old = allViews.find(isMine) || allViews.find((n) => !n.dataset.flOwner);
     if (allViews.some(isOther)) { if (old) old.remove(); return; }
     if (!settings.enabled || settings.grokViews === false) { if (old) old.remove(); return; }
-    const bar = findActionBar(article);
-    if (!bar) { if (old) old.remove(); return; }
-    // 仅当底部栏自身已经渲染出可见的浏览数文本时才跳过，避免 aria-label 存在但画面空白/被遮挡时不补充
-    const nativeViews = [...bar.querySelectorAll('[data-engagement-action="generic"] button, a[href*="/analytics"], button[aria-label*="次观看"], button[aria-label*="views" i], button[aria-label*="次查看"]')].some((el) => {
-      if (isOurs(el)) return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && /\d/.test(el.textContent?.trim() || "");
-    });
-    if (nativeViews) { if (old) old.remove(); return; }
-
     const id = tweetIdAny(article);
+    // 稳态零重排快路径:同一条推文、相同浏览量且已套用样式时直接跳过 DOM 查询和布局读取
+    if (old && old.isConnected && old.dataset.flStyled === "num" && id && old.dataset.flTid === id) {
+      const cachedInfo = tweetInfo.get(id);
+      if (cachedInfo && String(cachedInfo.views) === old.dataset.flViews) return;
+    }
+    const bar = preBar !== undefined ? preBar : findActionBar(article);
+    if (!bar) { if (old) old.remove(); return; }
+    const noNativeKey = id || "1";
+    if (bar.dataset.flNoNative !== noNativeKey) {
+      const nativeCandidates = [...bar.querySelectorAll('[data-engagement-action="generic"] button, a[href*="/analytics"], button[aria-label*="次观看"], button[aria-label*="views" i], button[aria-label*="次查看"]')].filter((el) => !isOurs(el) && /\d/.test(el.textContent?.trim() || ""));
+      if (nativeCandidates.length && nativeCandidates.some((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; })) {
+        if (old) old.remove();
+        return;
+      }
+      bar.dataset.flNoNative = noNativeKey;
+    }
+
     const info = id && tweetInfo.get(id);
     const views = info && typeof info.views === "number" && info.views > 0 ? info.views : (viewsFromDom(article) ?? (info ? info.views : null));
     if (views === null || views === undefined) { if (old) old.remove(); return; }
     const text = fmtGrokViews(views);
     if (old && old.isConnected && old.parentElement === bar && old.dataset.flViews === String(views)) {
-      syncViewStyleFromBar(bar, old);
+      if (id) old.dataset.flTid = id;
+      if (barStyleCache && barStyleCache.dark === darkCache) applyCachedBarStyle(old, barStyleCache);
+      else if (renderCtx) renderCtx.viewStyles.push([bar, old]);
+      else syncViewStyleFromBar(bar, old);
       return;
     }
 
     const chip = ownNode(old || document.createElement("span"));
     chip.className = "fl-grok-views";
     chip.dataset.flViews = String(views);
+    if (id) chip.dataset.flTid = id;
     chip.dataset.flStyled = "";
     chip.title = `浏览量：${views.toLocaleString()} 次`;
     chip.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8.75 21V3h2v18h-2zM18 21V8.5h2V21h-2zM4 21l.004-10h2L6 21H4zm9.248 0v-7h2v7h-2z"/></svg><span>${esc(text)}</span>`;
+    if (barStyleCache && barStyleCache.dark === darkCache) applyCachedBarStyle(chip, barStyleCache);
 
     const bookmark = bar.querySelector('[data-engagement-action="bookmark"], [data-testid="bookmark"], [data-testid="removeBookmark"], button[aria-label*="Bookmark" i], button[aria-label*="书签"], button[aria-label*="書籤"]');
     const bookmarkSlot = bookmark && directBarChild(bar, bookmark);
@@ -1402,7 +1578,10 @@
     } else if (chip.parentElement !== bar) {
       bar.append(chip);
     }
-    syncViewStyleFromBar(bar, chip);
+    if (chip.dataset.flStyled !== "num") {
+      if (renderCtx) renderCtx.viewStyles.push([bar, chip]);
+      else syncViewStyleFromBar(bar, chip);
+    }
   }
 
   // 别的插件的流速标。SoPilot 在时间线上是挂在 article 下的绝对定位浮层,在推文详情页上却是 position: static、
@@ -1524,18 +1703,20 @@
   // 不依赖 X 的容器结构:直接量按钮的实际位置,再用相对偏移(position:relative; left / top)挪过去。相对偏移不影响布局。
   // 注意要跳过 visibility:hidden 的按钮:被我们隐藏的别家流速标仍然占着位置,不能拿它当对齐目标。
   // X 的头部按钮是陆续渲染出来的、评论区的节点还会被回收复用,所以不只放好后量几次:watchAlign 会盯着头部,变了就重新对齐。
-  function snapRight(chip) {
-    if (!chip || !chip.isConnected || chip.dataset.flPlace === "b") return;
-    if (settings.flowPos === "header" && !settings.hideForeign) return;   // 这个模式要让到别家流速标的左边,由 avoidOverlays 负责
-    const art = chip.closest(ARTICLE_SEL);
-    const un = art && findUserNameAnchor(art);
-    if (!un || chip.parentElement === un || un.contains(chip)) return;
-    const row = headerRow(un, art);
+  function computeSnapRight(chip, preArt, preUn, preRow) {
+    if (!chip || !chip.isConnected || chip.dataset.flPlace === "b") return null;
+    if (settings.flowPos === "header" && !settings.hideForeign) return null;
+    const art = preArt || chip.closest(ARTICLE_SEL);
+    const un = preUn || (art && findUserNameAnchor(art));
+    if (!un || chip.parentElement === un || un.contains(chip)) return null;
+    const row = preRow !== undefined ? preRow : headerRow(un, art);
     const cr = chip.getBoundingClientRect();
     const leftBlock = row?.firstElementChild && row.firstElementChild.contains(un) ? row.firstElementChild : un;
+    const unLeft = un.getBoundingClientRect().left;
     let unTextRight = leftBlock.getBoundingClientRect().left;
     let nameTop = Infinity, nameBottom = -Infinity;
     for (const n of leftBlock.querySelectorAll('a, span, time')) {
+      if (n.children.length > 0) continue;
       if (n.closest('.fl-badge, .fl-flow, .fl-rd')) continue;
       const r = n.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) {
@@ -1545,16 +1726,17 @@
       }
     }
     let L = Infinity, ref = null, refEl = null;
-    for (const b of art.querySelectorAll('button, [role="button"], .fl-grok-views')) {
+    const btnScope = row || art;
+    for (const b of btnScope.querySelectorAll('button, [role="button"], .fl-grok-views')) {
       if (chip.contains(b) || un.contains(b)) continue;
       const r = b.getBoundingClientRect();
-      if (!r.width || !r.height || r.top < cr.top - 22 || r.top > cr.bottom + 22 || r.left <= un.getBoundingClientRect().left + 60) continue;
+      if (!r.width || !r.height || r.top < cr.top - 22 || r.top > cr.bottom + 22 || r.left <= unLeft + 60) continue;
       if (r.left >= L) continue;
       const cs = getComputedStyle(b);
       if (cs.visibility === "hidden" || cs.opacity === "0" || cs.display === "none") continue;
       L = r.left; ref = r; refEl = b;
     }
-    if (L === Infinity) return;
+    if (L === Infinity) return null;
     const svg = refEl?.querySelector('svg');
     const sr = svg ? svg.getBoundingClientRect() : null;
     const visLeft = sr && sr.width > 0 && sr.height > 0 && sr.left >= ref.left && sr.right <= ref.right ? sr.left : ref.left;
@@ -1566,14 +1748,24 @@
     if (Math.abs(dx) <= 2 || dx > 900 || dx < -900) dx = 0;
     if (dx && cr.left + dx < unTextRight + 6) dx = 0;
     if (Math.abs(dx) <= 2) dx = 0;
-    let dy = Math.round(targetY - (cr.top + cr.height / 2));                       // 和作者行及右侧按钮图标垂直对齐
+    let dy = Math.round(targetY - (cr.top + cr.height / 2));
     if (Math.abs(dy) <= 1 || Math.abs(dy) > 24) dy = 0;
+    return { chip, dx, dy, art, un, ref };
+  }
+
+  function applySnapRight(res) {
+    if (!res) return;
+    const { chip, dx, dy, art, un, ref } = res;
     if (dx || dy) {
       chip.style.position = "relative";
       if (dx) chip.style.left = `${(parseFloat(chip.style.left) || 0) + dx}px`;
       if (dy) chip.style.top = `${(parseFloat(chip.style.top) || 0) + dy}px`;
     }
     if (settings.debug) selfCheck(chip, art, un, ref);
+  }
+
+  function snapRight(chip) {
+    applySnapRight(computeSnapRight(chip));
   }
 
   // 自检(只在开了"调试条"时):对齐之后量一遍,左右应该是 8px、上下应该居中;还对不上就把头部结构摘要记下来,设置里可以复制发给我
@@ -1587,31 +1779,41 @@
     if (storage) storage.get("fl_diag").then((o) => storage.set({ fl_diag: [...(o.fl_diag || []), rec].slice(-10) }));
   }
 
-  // 盯着头部:它的尺寸变了(按钮晚到、节点被回收重画、窗口变窄)就重新对齐。
-  // 对齐只改 left/top(相对偏移),不改尺寸也不改子节点,所以不会触发自己
+  // 盯着头部:全页共用一个 ResizeObserver,避免给每条推文单独新建 ResizeObserver + MutationObserver
   const alignWatched = new WeakSet();
+  const rowToArt = new WeakMap();
   const alignQueue = new Set();
   let alignRaf = 0;
   function queueAlign(art) {
+    if (!art) return;
     alignQueue.add(art);
     if (alignRaf) return;
     alignRaf = requestAnimationFrame(() => {
       alignRaf = 0;
-      for (const a of alignQueue) { const c = a.isConnected && a.querySelector(".fl-flow"); if (c) snapRight(c); }
+      const snaps = [];
+      for (const a of alignQueue) {
+        const c = a.isConnected && a.querySelector(".fl-flow");
+        if (c) snaps.push(computeSnapRight(c, a));
+      }
       alignQueue.clear();
+      for (const s of snaps) applySnapRight(s);
     });
   }
+  const headerRO = new ResizeObserver((entries) => {
+    for (const e of entries) {
+      const art = rowToArt.get(e.target);
+      if (art && art.isConnected) queueAlign(art);
+      else if (!e.target.isConnected) headerRO.unobserve(e.target);
+    }
+  });
   function watchAlign(art, row) {
     if (!row || alignWatched.has(row)) return;
     alignWatched.add(row);
-    const ro = new ResizeObserver(() => queueAlign(art));
-    ro.observe(row);
-    if (row.lastElementChild) ro.observe(row.lastElementChild);
-    new MutationObserver((ms) => { if (ms.some((m) => !(m.target.closest && m.target.closest(".fl-flow")) && !(m.target.classList && m.target.classList.contains("fl-flow")))) queueAlign(art); })
-      .observe(row, { childList: true, subtree: true });
+    rowToArt.set(row, art);
+    headerRO.observe(row);
   }
 
-  function decorateFlow(article) {
+  function decorateFlow(article, meta) {
     const allFlows = [...article.querySelectorAll(".fl-flow")];
     const old = allFlows.find(isMine) || allFlows.find((n) => !n.dataset.flOwner);
     if (allFlows.some(isOther)) { if (old) old.remove(); return; }
@@ -1626,7 +1828,14 @@
     const author = info && info.author && users.get(info.author);
     // 所有档位、所有年龄(1 分钟 ~ 30 天)的推文都显示,和别人的流速插件对齐;不再藏任何一档
     const flow = settings.flow && info ? P.flowOf(info, author ? author.followers : 0, Date.now(), settings.flowMode) : null;
-    if (!flow) { flowTier.set(article, -1); if (old) old.remove(); flowCardData.delete(article); return; }
+    if (!flow) {
+      flowTier.set(article, -1);
+      if (old) old.remove();
+      if (article.classList.contains("fl-has-flow")) article.classList.remove("fl-has-flow");
+      flowCardData.delete(article);
+      return;
+    }
+    if (!article.classList.contains("fl-has-flow")) article.classList.add("fl-has-flow");
 
     const trend = flow.old ? null : P.trendOf(info.obs, flow.rate);
     const arrow = trend ? (trend.dir === "up" ? " ↗" : trend.dir === "down" ? " ↘" : "") : "";
@@ -1638,11 +1847,11 @@
     const sig0 = `${key}|${disp.text}|${arrow}`;
     if (old && old.isConnected && old.dataset.flSig0 === sig0) return;
     flowCardData.set(article, { flow, trend, views: info.views, id, author: info.author });
-    const un = findUserNameAnchor(article);
-    const bar = findActionBar(article);
+    const un = meta ? meta.un : findUserNameAnchor(article);
+    const bar = meta ? meta.bar : findActionBar(article);
     const analyticsLink = bar && bar.querySelector('a[href$="/analytics"], [data-engagement-action="generic"] button');
-    const row = un && headerRow(un, article);
-    const rawHeaderBtn = findGrokButton(article, row, un);
+    const row = meta ? meta.row : (un && headerRow(un, article));
+    const rawHeaderBtn = findGrokButton(article, row, un, bar);
     const rightHeaderBtn = rawHeaderBtn && (!row || row.contains(rawHeaderBtn)) && (!bar || (!bar.contains(rawHeaderBtn) && bar !== rawHeaderBtn))
       ? rawHeaderBtn
       : null;
@@ -1662,7 +1871,8 @@
         const node = [...old.childNodes].find((n) => n.nodeType === 3);
         if (node) node.nodeValue = lv.t.slice(disp.emoji.length);
         old.dataset.flSig0 = sig0;
-        snapRight(old);
+        if (renderCtx) renderCtx.flowSnaps.push({ chip: old, art: article, un, row });
+        else snapRight(old);
         return;
       }
     }
@@ -1673,21 +1883,21 @@
     chip.className = `fl-flow f${disp.tier}` + (place === "h" ? " fl-flow-h" : "") + (settings.flowFx && disp.tier >= 3 ? " fl-fx" : "");
     chip.dataset.flKey = key;
     chip.dataset.flSig0 = sig0;
+    if (id) chip.dataset.flTid = id;
     bindFlowHover(chip, article);
 
-    // 从详细到简略,放得下哪个就用哪个;记下选了第几档,之后原地更新文字时沿用
-    let levels = flowLevels(place, disp, arrow);
-    let level = 0;
+    // 从详细到简略,先零重排插入默认档位,统一在批次末尾读布局后精调与贴靠
+    const levels = flowLevels(place, disp, arrow);
+    const level = 0;
     if (place === "h") {
-      // 先撤下这条推文已有的粉丝徽标,等流速标就位后,render 会按"放得下行内、放不下换行"重新放
-      if (un) {
+      if (un && settings.layout !== "below") {
         const rec = placed.get(un);
         if (rec) {
-          const row = rec.line;
+          const oldRow = rec.line;
           rec.badge.remove();
-          if (row) {
-            if (row.classList.contains("x-meta-row")) pruneMetaRow(row);
-            else row.remove();
+          if (oldRow) {
+            if (oldRow.classList.contains("x-meta-row")) pruneMetaRow(oldRow);
+            else oldRow.remove();
           }
           placed.delete(un);
         }
@@ -1696,8 +1906,6 @@
         ? directBarChild(row, rightHeaderBtn)
         : null;
       const headerTarget = rowRightChild || rightHeaderBtn || menu;
-      const beforeOverflow = un ? un.querySelectorAll("*") : [];
-      const wasClipped = [...beforeOverflow].some((n) => n.clientWidth > 0 && n.scrollWidth > n.clientWidth + 1);
       if (headerTarget && headerTarget !== chip && (!un || !un.contains(headerTarget)) && (!bar || (!bar.contains(headerTarget) && bar !== headerTarget))) {
         headerTarget.before(chip);
       } else if (row) {
@@ -1705,32 +1913,26 @@
       } else if (un) {
         un.append(chip);
       }
-      let fitted = false;
-      for (let i = 0; i < levels.length; i++) {
-        level = i;
-        setChip(chip, levels[i].t, disp.emoji);
-        if (!un || wasClipped || !crowded(un, chip)) { fitted = true; break; }
+      setChip(chip, levels[0].t, disp.emoji);
+      if (row) watchAlign(article, row);
+      if (renderCtx) {
+        renderCtx.flowSnaps.push({ chip, art: article, un, row, levels, disp, mode, menu, cell, checkFit: Boolean(un && !meta?.wasClipped) });
+      } else {
+        if (mode === "header" && !settings.hideForeign && row) avoidOverlays(chip, article, row, menu);
+        snapRight(chip);
       }
-      // 连图标都会压住名字或时间(名字特别长的时候):改放到底部浏览量旁,绝不遮挡文字
-      if (!fitted && cell) {
-        place = "b"; chip.classList.remove("fl-flow-h"); chip.remove();
-        cell.append(chip);
-        levels = flowLevels("b", disp, arrow);
-        for (let i = 0; i < levels.length; i++) { level = i; setChip(chip, levels[i].t, disp.emoji); if (cell.scrollWidth <= cell.clientWidth + 1) break; }
-      } else if (mode === "header" && !settings.hideForeign && row) avoidOverlays(chip, article, row, menu);
-      snapRight(chip);
-      if (place === "h" && row) watchAlign(article, row);
     } else {
       cell.append(chip);
-      for (let i = 0; i < levels.length; i++) { level = i; setChip(chip, levels[i].t, disp.emoji); if (cell.scrollWidth <= cell.clientWidth + 1) break; }
+      setChip(chip, levels[0].t, disp.emoji);
     }
     chip.dataset.flPlace = place;
     chip.dataset.flLevel = String(level);
 
-    // 放好 1.5 秒和 4 秒后各复查一次(别的插件的标可能晚到)。只在"位置决策真的变了"时才重建,否则不动
-    if (!flowRechecked.has(article)) {
+    // 仅在暂放底部或需要避让别家流速标时做一次 1.5s 复查（头部正常放置已由共用 ResizeObserver 处理）
+    if ((place === "b" || !settings.hideForeign) && !flowRechecked.has(article)) {
       flowRechecked.add(article);
-      const recheck = () => {
+      setTimeout(() => {
+        if (!extAlive()) return;
         const c2 = article.querySelector(".fl-flow");
         if (!c2 || !c2.isConnected) return;
         const un2 = findUserNameAnchor(article);
@@ -1748,10 +1950,7 @@
           const want = wantOverlay ? "b" : "h";
           if (want !== pl) { c2.dataset.flKey = ""; c2.dataset.flSig0 = ""; scheduleRender(); }
         }
-      };
-      setTimeout(recheck, 1500);
-      setTimeout(recheck, 4000);
-      setTimeout(recheck, 9000);
+      }, 1500);
     }
   }
 
@@ -1798,8 +1997,8 @@
     }
   }
 
-  function decorateAvatar(article) {
-    const container = [...article.querySelectorAll('[data-testid^="UserAvatar-Container-"], [data-post-avatar]')].find(
+  function decorateAvatar(article, meta) {
+    const container = meta ? meta.avatarContainer : [...article.querySelectorAll('[data-testid^="UserAvatar-Container-"], [data-post-avatar]')].find(
       (el) => el.closest(ARTICLE_SEL) === article && !inOwnSub(el, article, QUOTE_OR_CARD_SEL),
     );
     if (!container) return;
@@ -1814,13 +2013,13 @@
       // 稳态快路径。只有"形状还没读到"的,在前几次渲染里补判一次(之后不再读样式)
       if (ring.dataset.flShape === "?" && (+ring.dataset.flChecks || 0) < 4) {
         ring.dataset.flChecks = String((+ring.dataset.flChecks || 0) + 1);
-        const sh = roundness(container);
+        const sh = meta && meta.avatarShape !== undefined ? meta.avatarShape : roundness(container);
         if (sh === false) { removeAvatarFx(container); scheduleRender(); }   // 其实是方的:拆掉重建成方形版(没有绕圈角色)
         else if (sh === true) ring.dataset.flShape = "r";
       }
       return;
     }
-    const shape = roundness(container);               // 读不到就按圆形(绝大多数是个人头像),稍后补判
+    const shape = meta && meta.avatarShape !== undefined ? meta.avatarShape : roundness(container);               // 读不到就按圆形(绝大多数是个人头像),稍后补判
     const round = shape !== false;
     if (ring) removeAvatarFx(container);
     const el = mk(`fl-ring r${want}` + (settings.avatarSpin ? " spin" : "") + (round ? " round" : " square"));
@@ -1836,6 +2035,17 @@
   // ---------- 评论区:大 V 的回复高亮,低质量账号的回复可选淡化 ----------
   function markReplies(arts) {
     const m = location.pathname.match(/^\/[A-Za-z0-9_]{1,15}\/status\/(\d+)/);
+    if (!m) {
+      if (hadReplyMarks) {
+        hadReplyMarks = false;
+        for (const a of arts) {
+          applyLeftStripe(a, "fl-vip", false);
+          if (a.classList.contains("fl-dimreply")) a.classList.remove("fl-dimreply");
+        }
+      }
+      return;
+    }
+    hadReplyMarks = true;
     for (const a of arts) {
       let vip = false, dim = false;
       if (m && settings.enabled && (settings.replyMark || settings.replyDim)) {
@@ -2398,7 +2608,7 @@
       document.documentElement.classList.remove("fl-hide-foreign");
       document.documentElement.classList.remove("fl-dark");
       document.querySelectorAll(".fl-dim").forEach((c) => c.classList.remove("fl-dim"));
-      document.querySelectorAll(".fl-vip, .fl-dimreply, .fl-radar, .fl-edge-out, .fl-edge-pad").forEach((c) => c.classList.remove("fl-vip", "fl-dimreply", "fl-radar", "fl-edge-out", "fl-edge-pad"));
+      document.querySelectorAll(".fl-vip, .fl-dimreply, .fl-radar, .fl-edge-out, .fl-edge-pad, .fl-has-flow").forEach((c) => c.classList.remove("fl-vip", "fl-dimreply", "fl-radar", "fl-edge-out", "fl-edge-pad", "fl-has-flow"));
       document.querySelectorAll(".fl-notif-vip").forEach((c) => c.classList.remove("fl-notif-vip"));
     }
   }
@@ -2436,9 +2646,11 @@
       }
       return ids.size;
     };
-    for (const tagged of scope.querySelectorAll('[data-fl-post="1"]')) {
-      if (tagged.querySelector(NATIVE_ART) || distinctStatusCount(tagged) !== 1) {
-        tagged.removeAttribute("data-fl-post");
+    if (scope.querySelector('[data-fl-post="1"]')) {
+      for (const tagged of scope.querySelectorAll('[data-fl-post="1"]')) {
+        if (tagged.querySelector(NATIVE_ART) || distinctStatusCount(tagged) !== 1) {
+          tagged.removeAttribute("data-fl-post");
+        }
       }
     }
     const isRealEngagementBar = (el) => {
@@ -2448,8 +2660,8 @@
     };
     const BAR_SEL = '[id$="-counts"], [role="group"], button.x-engagement-button, [data-testid="reply"]';
     for (const bar of scope.querySelectorAll(BAR_SEL)) {
-      if (!isRealEngagementBar(bar)) continue;
       if (bar.closest(ARTICLE_SEL) || bar.closest(`${QUOTE_OR_CARD_SEL}, form, [role="dialog"], header, nav, [role="tablist"], [data-testid="toolBar"]`)) continue;
+      if (!isRealEngagementBar(bar)) continue;
       let box = bar.closest('[data-testid="cellInnerDiv"], li');
       if (box && (box.matches(ARTICLE_SEL) || box.closest(ARTICLE_SEL) || box.querySelector(NATIVE_ART) || box.querySelector('[data-fl-post="1"]') || distinctStatusCount(box) !== 1)) {
         box = null;
@@ -2485,8 +2697,6 @@
         watched.add(a);
         io.observe(a);
         ioVis.observe(a);
-      }
-      if (!near.has(a)) {
         const r = a.getBoundingClientRect();
         if (r.height > 0 && r.bottom >= -600 && r.top <= vh + 600) near.add(a);
       }
@@ -2495,7 +2705,35 @@
     return out;
   }
 
+  const artDomCache = new WeakMap();
+
+  function getArtMeta(a) {
+    let c = artDomCache.get(a);
+    const unValid = c && c.un && c.un.isConnected && a.contains(c.un);
+    const barValid = c && c.bar && c.bar.isConnected && a.contains(c.bar);
+    const avValid = c && c.avatarContainer && c.avatarContainer.isConnected && a.contains(c.avatarContainer);
+    const un = unValid ? c.un : findUserNameAnchor(a);
+    const bar = barValid ? c.bar : findActionBar(a);
+    if (bar && (!barStyleCache || barStyleCache.dark !== darkCache)) warmBarStyle(bar);
+    const hasFlow = a.querySelector(".fl-flow");
+    const rec = un && placed.get(un);
+    const needHeader = Boolean(un && (!hasFlow || !rec || !rec.badge.isConnected || (rec.line && rec.line.dataset.xAlignVer !== String(alignVer))));
+    const rowValid = c && c.row && c.row.isConnected && a.contains(c.row) && unValid;
+    const row = needHeader ? (rowValid ? c.row : headerRow(un, a)) : (rowValid ? c.row : null);
+    const slotValid = c && c.slotAnchor && c.slotAnchor.isConnected && a.contains(c.slotAnchor) && unValid;
+    const slotAnchor = needHeader ? (slotValid ? c.slotAnchor : (row || verticalSlotAnchor(un, a))) : (slotValid ? c.slotAnchor : null);
+    const avatarContainer = avValid ? c.avatarContainer : ([...a.querySelectorAll('[data-testid^="UserAvatar-Container-"], [data-post-avatar]')].find(
+      (el) => el.closest(ARTICLE_SEL) === a && !inOwnSub(el, a, QUOTE_OR_CARD_SEL),
+    ) || null);
+    const existingRing = avatarContainer && avatarContainer.querySelector(":scope > .fl-ring");
+    const avatarShape = avatarContainer && (!existingRing || existingRing.dataset.flShape === "?") ? roundness(avatarContainer) : undefined;
+    c = { un, bar, row, slotAnchor, avatarContainer, avatarShape };
+    artDomCache.set(a, c);
+    return c;
+  }
+
   function render() {
+    lastRenderAt = performance.now();
     if (!extAlive()) { stopLens(); return; }
     if (!settings) return;
     if (!settings.enabled) { cleanup(); return; }
@@ -2503,31 +2741,102 @@
     const t0 = performance.now();
     perf.renders++;
     const arts = nearArticles();
-    // 先放 Grok 旁浏览量与流速标,再放粉丝徽标:头部放不下时,让粉丝徽标换行,流速标保留文字
-    arts.forEach(decorateGrokViews);
-    arts.forEach(decorateFlow);
-    for (const a of arts) { const un = findUserNameAnchor(a); if (un) decorateTweet(un); }
-    arts.forEach(decorateAvatar);
-    arts.forEach(decorateRadar);
-    document.querySelectorAll('[data-testid="UserCell"]').forEach((cell) => {
-      const nameBlock = cell.querySelector('[dir="ltr"]')?.closest("div");
-      decorateCell(cell, nameBlock && nameBlock.parentElement);
-    });
-    markReplies(arts);
-    markNotifs();
-    ensureCardBtn();
-    ensureReviewBtn();
-    ensureFansBtn();
-    ensureFansBar();
-    ensureFollowsBar();
-    if (/^\/i\/jf\/creators\/original_content_rewards/.test(location.pathname)) captureReward();
+
+    // 阶段 1（纯读）：复用稳态锚点缓存，只为新增推文读布局，避免逐条读写触发连锁重排
+    const metas = new Map();
+    for (const a of arts) metas.set(a, getArtMeta(a));
+
+    // 阶段 2（纯写）：批量挂载浏览量、流速标、账号标签与头像光环
+    renderCtx = { metaAligns: [], flowSnaps: [], viewStyles: [], stripeChecks: new Set() };
+    try {
+      for (const a of arts) {
+        const m = metas.get(a);
+        decorateGrokViews(a, m.bar);
+        decorateFlow(a, m);
+        if (m.un) decorateTweet(m.un, a, m.slotAnchor);
+        decorateAvatar(a, m);
+        decorateRadar(a);
+      }
+      document.querySelectorAll('[data-testid="UserCell"]').forEach((cell) => {
+        const nameBlock = cell.querySelector('[dir="ltr"]')?.closest("div");
+        decorateCell(cell, nameBlock && nameBlock.parentElement);
+      });
+      markReplies(arts);
+      if (/^\/notifications/.test(location.pathname)) markNotifs();
+      ensureCardBtn();
+      ensureReviewBtn();
+      ensureFansBtn();
+      ensureFansBar();
+      ensureFollowsBar();
+      if (/^\/i\/jf\/creators\/original_content_rewards/.test(location.pathname)) captureReward();
+
+      // 阶段 3（纯读）+ 阶段 4（纯写）：统一完成全部布局测量与样式落盘（整批仅 1 次浏览器回流）
+      const ctx = renderCtx;
+      renderCtx = null;
+      if (ctx.viewStyles.length) {
+        for (const [bar, chip] of ctx.viewStyles) syncViewStyleFromBar(bar, chip);
+      }
+      const stripeReads = [];
+      for (const a of ctx.stripeChecks) {
+        if (a.isConnected) stripeReads.push(readStripeEdge(a));
+      }
+      const metaWrites = [];
+      for (const item of ctx.metaAligns) {
+        const v = computeMetaRowMarginTop(item.row, item.un, item.slotAnchor);
+        if (v !== null) metaWrites.push([item.row, v]);
+      }
+      const snapReads = [];
+      const crowdedFixes = [];
+      for (const item of ctx.flowSnaps) {
+        if (item.mode === "header" && !settings.hideForeign && item.row) {
+          avoidOverlays(item.chip, item.art, item.row, item.menu);
+          continue;
+        }
+        if (item.checkFit && item.levels && item.un && crowded(item.un, item.chip)) {
+          crowdedFixes.push(item);
+        } else {
+          const s = computeSnapRight(item.chip, item.art, item.un, item.row);
+          if (s) snapReads.push(s);
+        }
+      }
+      for (const r of stripeReads) applyStripeEdge(r.a, r);
+      for (const [row, v] of metaWrites) {
+        if (row.style.marginTop !== v) row.style.marginTop = v;
+        row.dataset.xAlignVer = String(alignVer);
+      }
+      for (const s of snapReads) applySnapRight(s);
+      for (const item of crowdedFixes) {
+        let fitted = false;
+        for (let i = 1; i < item.levels.length; i++) {
+          setChip(item.chip, item.levels[i].t, item.disp.emoji);
+          item.chip.dataset.flLevel = String(i);
+          if (!crowded(item.un, item.chip)) { fitted = true; break; }
+        }
+        if (!fitted && item.cell) {
+          item.chip.classList.remove("fl-flow-h");
+          item.chip.dataset.flPlace = "b";
+          item.cell.append(item.chip);
+          const bLevels = flowLevels("b", item.disp, "");
+          setChip(item.chip, bLevels[0].t, item.disp.emoji);
+        } else {
+          queueAlign(item.art);
+        }
+      }
+    } finally {
+      renderCtx = null;
+    }
     updateHud();
     perf.renderMs += performance.now() - t0;
   }
 
   function scheduleRender() {
-    if (timer || !extAlive()) return;
-    timer = setTimeout(() => { timer = null; render(); }, 50);
+    if (timer || renderRaf || !extAlive()) return;
+    const elapsed = performance.now() - lastRenderAt;
+    if (elapsed >= 75) {
+      renderRaf = requestAnimationFrame(() => { renderRaf = 0; render(); });
+    } else {
+      timer = setTimeout(() => { timer = null; render(); }, Math.max(16, Math.round(75 - elapsed)));
+    }
   }
 
   // 只关心推文和用户行的变化。我们自己插入的东西、页面上无关区域的变动(计时器、悬停、视频进度……)一律忽略。
@@ -2658,6 +2967,7 @@
   function hideTip() { if (tip) tip.style.display = "none"; }
 
   window.addEventListener("scroll", hideTip, { passive: true });
+  window.addEventListener("resize", () => { alignVer++; barStyleCache = null; scheduleRender(); }, { passive: true });
 
   init();
 })();

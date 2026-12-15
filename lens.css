@@ -313,14 +313,13 @@ html.fl-dark .fl-grok-views {
   .fl-avx.spin .fl-orbit { transform: rotate(var(--ang)); } .fl-avx.spin .fl-orbit-i { transform: rotate(calc(-1 * var(--ang))); }
 }
 
-/* 替换别的插件的流速标:这条推文有我们的流速标时,把别人的隐藏掉(visibility 不影响布局,别人的元素还在,只是看不见)。
-   只在设置里"隐藏别的插件的流速标"开着时才生效(<html> 上的 fl-hide-foreign 类) */
-html.fl-hide-foreign :is(article, [role="article"][data-testid="tweet"]):has(.fl-flow) :is([class*="sopilot-x-velocity-host"], [class*="xvm-badge"]) { visibility: hidden !important; }
+/* 替换别的插件的流速标:由 JS 直接在推文上打 fl-has-flow 类，避免 CSS :has() 整树重算 */
+html.fl-hide-foreign :is(article, [data-fl-post="1"]).fl-has-flow :is([class*="sopilot-x-velocity-host"], [class*="xvm-badge"]) { visibility: hidden !important; }
 #fl-tip .fl-tip-n { margin-top: 4px; font-size: 11.5px; color: rgb(113, 118, 123); }
 
-/* 在屏幕外的推文(已装饰好,但此刻看不到)暂停所有动画:不占样式/合成的时间 */
-:is(article, [role="article"][data-testid="tweet"]).fl-paused .fl-ring, :is(article, [role="article"][data-testid="tweet"]).fl-paused .fl-avx *,
-:is(article, [role="article"][data-testid="tweet"]).fl-paused .fl-fx .fl-emo, :is(article, [role="article"][data-testid="tweet"]).fl-paused .fl-fx .fl-fxbg::before, :is(article, [role="article"][data-testid="tweet"]).fl-paused .fl-fx .fl-fxbg::after, :is(article, [role="article"][data-testid="tweet"]).fl-paused .fl-fx::after { animation-play-state: paused !important; }
+/* 在屏幕外的推文(已装饰好,但此刻看不到)暂停所有动画并释放合成层:不占样式/合成时间 */
+:is(article, [data-fl-post="1"]).fl-paused .fl-ring, :is(article, [data-fl-post="1"]).fl-paused .fl-avx *,
+:is(article, [data-fl-post="1"]).fl-paused .fl-fx .fl-emo, :is(article, [data-fl-post="1"]).fl-paused .fl-fx .fl-fxbg::before, :is(article, [data-fl-post="1"]).fl-paused .fl-fx .fl-fxbg::after, :is(article, [data-fl-post="1"]).fl-paused .fl-fx::after { animation-play-state: paused !important; will-change: auto !important; }
 
 /* ========== 账号名片 ========== */
 .fl-card-btn {

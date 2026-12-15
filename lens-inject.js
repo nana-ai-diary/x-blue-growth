@@ -1,4 +1,4 @@
-// 运行在页面主世界:只读 X 自己发出的 GraphQL 响应,不主动发任何请求。
+// 运行在页面主世界:只读 X 自己发出的 GraphQL 响应,不主动发任何请求,不改写任何出站请求。
 // 对 X 自己的请求尽量不添乱:
 //   1. 只给"可能带粉丝数"的接口挂钩(时间线、推文、搜索、关注列表、用户资料……),通知数、私信设置这类直接放过
 //   2. fetch 不包成 async 函数(那会让 X 的每个请求多等一个微任务),直接把原来的 Promise 还给 X
@@ -7,7 +7,6 @@
   if (window.__xLocalLensInjected) return;
   window.__xLocalLensInjected = true;
   const SOURCE = "x-local-lens";
-  const isGraphql = (url) => typeof url === "string" && url.includes("/graphql/");
   const isApi = (url) => typeof url === "string" && (url.includes("/graphql/") || url.includes("/i/api/") || url.includes("api.x.com/"));
   const relevant = (text) => typeof text === "string" && (
     text.includes('"relationship_counts"')
@@ -43,15 +42,15 @@
   };
   const emit = (text, url) => {
     if (typeof text !== "string" || text.length < 40) return;
-    // 你自己发出的回复(CreateTweet)不一定带粉丝数,也要转给内容脚本:回复复盘要用
-    if (relevant(text) || opOf(url) === "CreateTweet") {
+    // 你自己发出的回复(CreateTweet/CreateNoteTweet)不一定带粉丝数,也要转给内容脚本:回复复盘要用
+    const op = opOf(url);
+    if (relevant(text) || op === "CreateTweet" || op === "CreateNoteTweet") {
       rememberEmit(text);
-      window.postMessage({ source: SOURCE, body: text, op: opOf(url) }, "*");
+      window.postMessage({ source: SOURCE, body: text, op }, "*");
     }
   };
 
   // 列表接口(粉丝 / 认证粉丝 / 正在关注)的限流信息:X 每 15 分钟只给 50 次。内容脚本靠它知道还剩几次、什么时候恢复,不会把额度烧光。
-  // 只传四个数字(上限、剩余、恢复时间、状态码)
   const isListOp = (url) => /\/graphql\/[^/]+\/(?:BlueVerifiedFollowers|Followers|Following)(?:\?|$)/.test(url);
   const emitRl = (url, status, hdr) => {
     try {
@@ -61,7 +60,7 @@
     } catch (_) {}
   };
 
-  // 实验:只在「原创内容奖励」页和「账号分析」页上,把和曝光/奖励有关的响应原样发给内容脚本,存在本地,供排查(这两页用的是 X 的另一套接口)
+  // 原创内容奖励页与账号分析页诊断
   const onDiagPage = () => /^\/i\/(?:jf\/creators|account_analytics)/.test(location.pathname);
   const diagUrl = (url) => typeof url === "string" && (url.includes("/i/api/") || url.includes("api.x.com/")) && !/\.(?:png|jpe?g|gif|webp|css|js)(?:\?|$)/.test(url);
   const emitDiag = (text, url, status) => {
@@ -70,7 +69,7 @@
     window.postMessage({ source: SOURCE, dx: { url: String(url).replace(/\?.*$/, "").slice(0, 160), status, body: text.slice(0, 60000), at: Date.now() } }, "*");
   };
 
-  // 账号分析页的「每日曝光」查询:整体曝光、蓝 V 曝光都在里面。只认这一个接口,响应里有 current_time_series 才转发
+  // 账号分析页的「每日曝光」查询
   const urlOf = (input) => (typeof input === "string" ? input : input && (input.url || input.href) ? String(input.url || input.href) : "");
   const isAO = (url) => typeof url === "string" && /\/graphql\/[^/]+\/accountOverview(?:Daily)?Query(?:\?|$)/i.test(url);
   const emitAO = (t) => { if (typeof t === "string" && t.includes("current_time_series") && t.length < 8e6) window.postMessage({ source: SOURCE, ao: t }, "*"); };
@@ -125,18 +124,18 @@
   };
 
   // X 新版 x-web 首屏数据通过 SSR 流式反序列化走 JSON.parse 注入，不触发 fetch/XHR。
-  // 延迟到微任务队列后再按签名去重：优先保留 fetch/XHR 带出的精确 op（如 Followers），只补抓 SSR 注入的包。
   const origJsonParse = JSON.parse;
   JSON.parse = function (text, reviver) {
-    if (typeof text === "string" && text.length >= 160 && reviver === undefined) {
-      if (text.includes('"current_time_series"')) {
-        setTimeout(() => emitAO(text), 0);
-      }
-      if (relevant(text)) {
-        const sig = sigOfText(text);
-        setTimeout(() => {
-          if (!recentEmits.has(sig)) emit(text, "");
-        }, 0);
+    if (typeof text === "string" && text.length >= 256 && text.length <= 6000000 && reviver === undefined) {
+      const sig = sigOfText(text);
+      if (!recentEmits.has(sig)) {
+        if (text.includes('"current_time_series"')) {
+          setTimeout(() => emitAO(text), 0);
+        }
+        if (relevant(text)) {
+          rememberEmit(text);
+          setTimeout(() => emit(text, ""), 0);
+        }
       }
     }
     return origJsonParse.call(this, text, reviver);

@@ -336,17 +336,30 @@ async function writeContentStorage(items) {
   return { ok: true };
 }
 
+const RELAY_STORAGE_KEYS = new Set([
+  "fl_settings",
+  "fl_cleared",
+  "counterEnabled",
+  "interactionBadgeEnabled",
+  "fl_me",
+  "lastActiveAccount",
+]);
+
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   const relayed = {};
   let has = false;
   for (const [key, diff] of Object.entries(changes)) {
-    if (!CONTENT_READ_KEYS.has(key)) continue;
-    relayed[key] = diff;
-    has = true;
+    if (RELAY_STORAGE_KEYS.has(key)) {
+      relayed[key] = diff;
+      has = true;
+    } else if (key === "fl_dom" && diff.newValue === undefined) {
+      relayed.fl_dom = { newValue: undefined };
+      has = true;
+    }
   }
   if (!has) return;
-  chrome.tabs.query({}).then((tabs) => {
+  chrome.tabs.query({ url: ["https://x.com/*", "https://twitter.com/*"] }).then((tabs) => {
     const targets = new Set(xTabIds);
     for (const tab of tabs) {
       if (Number.isInteger(tab.id) && tab.id >= 0) targets.add(tab.id);

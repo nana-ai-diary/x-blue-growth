@@ -24,13 +24,32 @@
   const pendingReplies = [];
   const unlinkedReplies = [];
   const lifecycle = new AbortController();
-  const observer = new MutationObserver(queueRefresh);
+  const OURS_SEL = '.x-meta-row, .x-reply-counter, .x-local-interactions, .x-local-reply, .x-local-reply-feedback, .fl-badge, .fl-flow, .fl-grok-views, .fl-ring, .fl-ring-badge, .fl-avx, .fl-line, .fl-notif-row, .fl-fans-bar, .fl-fol-bar, #fl-tip, #fl-hud, #fl-card-modal, #fl-fans-modal';
+  const REL_NODE = 'article, [data-testid="cellInnerDiv"], [data-testid="tweetTextarea_0"], textarea, [contenteditable="true"], [role="dialog"], [data-testid="toast"], [data-sonner-toast], section[aria-label$="alt+T" i], [id$="-counts"], button.x-engagement-button, a[href*="/status/"]';
+  const isOurs = (n) => n && n.nodeType === 1 && (n.id === 'fl-tip' || n.id === 'fl-hud' || n.id === 'fl-card-modal' || n.id === 'fl-fans-modal'
+    || (typeof n.className === 'string' && (n.className.includes('x-meta-row') || n.className.includes('x-reply-counter') || n.className.includes('x-local-') || n.className.includes('fl-'))));
+  const observer = new MutationObserver(onMutations);
+  const profileExtracted = new WeakMap();
+  const artInfoCache = new WeakMap();
+  const nearArts = new WeakSet();
+  const watchedArts = new WeakSet();
+  const ioNear = new IntersectionObserver((entries) => {
+    let entered = false;
+    for (const e of entries) {
+      if (e.isIntersecting) { nearArts.add(e.target); entered = true; }
+      else { nearArts.delete(e.target); if (!e.target.isConnected) ioNear.unobserve(e.target); }
+    }
+    if (entered && masterEnabled) queueRefresh();
+  }, { rootMargin: "700px 600px 700px 600px" });
   let lastReplyClick;
   let lastDetectedAccount = null;
   let storedViewerHandle = null;
   let masterEnabled = true;
   let interactionBadgeEnabled = true;
   let refreshQueued = false;
+  let refreshTimer = 0;
+  let lastRefreshAt = 0;
+  let alignVer = 1;
   let interactions;
 
   function pruneMetaRow(row) {
@@ -48,6 +67,9 @@
 
   function stopContentScript() {
     observer.disconnect();
+    try { ioNear.disconnect(); } catch {}
+    clearTimeout(refreshTimer);
+    refreshTimer = 0;
     lifecycle.abort();
     clearBadges();
   }
@@ -466,6 +488,7 @@
   }
 
   function collectConversationReplies(state) {
+    if (!location.pathname.includes("/status/")) return;
     const detail = findDetail();
     const context = detail && conversationRows(detail.article);
     if (!context) return;
@@ -549,13 +572,14 @@
     return anchor;
   }
 
-  function alignMetaRow(row, anchor, slotAnchor) {
-    if (!row || !slotAnchor) return;
+  function computeMetaRowMarginTop(row, anchor, slotAnchor) {
+    if (!row || !slotAnchor) return null;
     const sr = slotAnchor.getBoundingClientRect();
-    if (!sr.height) return;
+    if (!sr.height) return null;
     let textTop = Infinity;
     let textBottom = sr.top;
     for (const n of slotAnchor.querySelectorAll("a, span, time")) {
+      if (n.children.length > 0) continue;
       if (n.closest('button, [role="button"], .fl-badge, .fl-rd, .fl-flow, .x-local-interactions, .x-reply-counter')) continue;
       if (!n.textContent || !n.textContent.trim()) continue;
       const r = n.getBoundingClientRect();
@@ -582,8 +606,7 @@
       naturalGap = (sr.bottom - textBottom) + parentGap + slotMb;
     }
     const mt = Math.max(-16, Math.min(8, Math.round(targetGap - naturalGap)));
-    const v = `${mt}px`;
-    if (row.style.marginTop !== v) row.style.marginTop = v;
+    return `${mt}px`;
   }
 
   function ensureMetaRow(slotAnchor) {
@@ -596,11 +619,32 @@
     return row;
   }
 
-  function renderInteraction(article, anchor, counts) {
-    const slotAnchor = verticalInsertionAnchor(anchor, article);
+  function renderInteraction(article, anchor, counts, preSlotAnchor, pendingAligns) {
+    let badge = interactionBadges.get(article);
+    const labels = [`回我 ${counts?.received || 0}`, `我回 ${counts?.sent || 0}`];
+    if (badge && badge.isConnected) {
+      const curRow = badge.parentElement;
+      if (curRow && curRow.classList.contains("x-meta-row") && article.contains(curRow)) {
+        for (const [index, label] of labels.entries()) {
+          if (badge.children[index].textContent !== label) badge.children[index].textContent = label;
+        }
+        const primary = curRow.querySelector(".x-local-interactions");
+        let moved = false;
+        if (primary) {
+          if (primary.nextElementSibling !== badge) { primary.after(badge); moved = true; }
+        } else if (curRow.firstElementChild !== badge) {
+          curRow.prepend(badge);
+          moved = true;
+        }
+        if (!moved && curRow.dataset.xAlignVer === String(alignVer)) return;
+        const slotAnchor = curRow.previousElementSibling || preSlotAnchor || verticalInsertionAnchor(anchor, article);
+        if (slotAnchor) pendingAligns.push({ row: curRow, anchor, slotAnchor });
+        return;
+      }
+    }
+    const slotAnchor = preSlotAnchor || verticalInsertionAnchor(anchor, article);
     const row = ensureMetaRow(slotAnchor);
     if (!row) return;
-    let badge = interactionBadges.get(article);
     if (!badge) {
       badge = document.createElement("span");
       badge.className = "x-reply-counter";
@@ -608,7 +652,6 @@
       badge.append(document.createElement("span"), document.createElement("span"));
       interactionBadges.set(article, badge);
     }
-    const labels = [`回我 ${counts?.received || 0}`, `我回 ${counts?.sent || 0}`];
     for (const [index, label] of labels.entries()) {
       if (badge.children[index].textContent !== label) badge.children[index].textContent = label;
     }
@@ -620,7 +663,7 @@
       row.prepend(badge);
     }
     if (oldParent && oldParent !== row) pruneMetaRow(oldParent);
-    alignMetaRow(row, anchor, slotAnchor);
+    pendingAligns.push({ row, anchor, slotAnchor });
   }
 
   function syncInteractions(state) {
@@ -656,9 +699,11 @@
       }
       return ids.size;
     };
-    for (const tagged of timeline.querySelectorAll('[data-xrc-post="1"]')) {
-      if (tagged.querySelector(NATIVE_ART) || distinctStatusCount(tagged) !== 1) {
-        tagged.removeAttribute("data-xrc-post");
+    if (timeline.querySelector('[data-xrc-post="1"]')) {
+      for (const tagged of timeline.querySelectorAll('[data-xrc-post="1"]')) {
+        if (tagged.querySelector(NATIVE_ART) || distinctStatusCount(tagged) !== 1) {
+          tagged.removeAttribute("data-xrc-post");
+        }
       }
     }
     const isRealEngagementBar = (el) => {
@@ -667,8 +712,8 @@
       return Boolean(el.querySelector('[data-engagement-action], button.x-engagement-button, [data-testid="reply"], [data-testid="like"], [data-testid="retweet"]'));
     };
     for (const bar of timeline.querySelectorAll('[id$="-counts"], [role="group"], button.x-engagement-button, [data-testid="reply"]')) {
-      if (!isRealEngagementBar(bar)) continue;
       if (bar.closest(ARTICLE) || bar.closest(`${QUOTE_OR_CARD}, form, [role="dialog"], header, nav, [role="tablist"], [data-testid="toolBar"]`)) continue;
+      if (!isRealEngagementBar(bar)) continue;
       let box = bar.closest('[data-testid="cellInnerDiv"], li');
       if (box && (box.matches(ARTICLE) || box.closest(ARTICLE) || box.querySelector(NATIVE_ART) || box.querySelector('[data-xrc-post="1"]') || distinctStatusCount(box) !== 1)) {
         box = null;
@@ -699,26 +744,78 @@
     if (!state) return;
     const timeline = document.querySelector('[data-testid="primaryColumn"]') || document.querySelector("main") || document;
     markUntaggedPosts(timeline);
-    const articles = [...timeline.querySelectorAll(ARTICLE)].filter((article) => isTopPost(article)
-      && article.getClientRects().length);
-    const visible = new Set();
+    const vh = window.innerHeight || 900;
+    const allTop = [];
+    const articles = [];
+    for (const article of timeline.querySelectorAll(ARTICLE)) {
+      if (!isTopPost(article)) continue;
+      allTop.push(article);
+      if (!watchedArts.has(article)) {
+        watchedArts.add(article);
+        ioNear.observe(article);
+        const r = article.getBoundingClientRect();
+        if (r.height > 0 && r.bottom >= -700 && r.top <= vh + 700) nearArts.add(article);
+      }
+      if (nearArts.has(article)) articles.push(article);
+    }
     collectConversationReplies(state);
     collectProfileHeader(state);
+    const toRender = [];
     for (const article of articles) {
-      const post = postIdentity(article);
+      let cached = artInfoCache.get(article);
+      const validCache = cached && cached.link && cached.link.isConnected && article.contains(cached.link)
+        && cached.link.getAttribute("href") === cached.href;
+      let post;
+      if (validCache) {
+        post = cached.post;
+      } else {
+        const link = articleLink(article);
+        post = postIdentity(article);
+        if (post && link) {
+          cached = { link, href: link.getAttribute("href"), post, anchor: null };
+          artInfoCache.set(article, cached);
+        } else {
+          cached = null;
+        }
+      }
       if (!post) continue;
-      const prof = extractArticleProfile(article, post.handle);
-      rememberProfile(state, post.handle, prof.name, prof.avatar);
+      const profKey = `${post.id}|${post.handle}`;
+      if (profileExtracted.get(article) !== profKey) {
+        const prof = extractArticleProfile(article, post.handle);
+        rememberProfile(state, post.handle, prof.name, prof.avatar);
+        if (prof.name || prof.avatar) profileExtracted.set(article, profKey);
+      }
       if (interactionBadgeEnabled && post.handle !== state.account && state.counts) {
-        const anchor = badgeAnchor(article, post.handle);
+        let anchor = validCache && cached.anchor && cached.anchor.isConnected && article.contains(cached.anchor) ? cached.anchor : null;
+        if (!anchor) {
+          anchor = badgeAnchor(article, post.handle);
+          if (anchor && cached) cached.anchor = anchor;
+        }
         if (anchor) {
-          visible.add(article);
-          renderInteraction(article, anchor, state.counts[post.handle]);
+          const existing = interactionBadges.get(article);
+          const needSlot = !existing || !existing.isConnected || !existing.parentElement?.classList.contains("x-meta-row");
+          const slotAnchor = needSlot ? verticalInsertionAnchor(anchor, article) : null;
+          toRender.push({ article, anchor, counts: state.counts[post.handle], slotAnchor });
         }
       }
     }
+    const pendingAligns = [];
+    for (const item of toRender) {
+      renderInteraction(item.article, item.anchor, item.counts, item.slotAnchor, pendingAligns);
+    }
+    if (pendingAligns.length) {
+      const mtUpdates = [];
+      for (const item of pendingAligns) {
+        const v = computeMetaRowMarginTop(item.row, item.anchor, item.slotAnchor);
+        if (v !== null) mtUpdates.push([item.row, v]);
+      }
+      for (const [row, v] of mtUpdates) {
+        if (row.style.marginTop !== v) row.style.marginTop = v;
+        row.dataset.xAlignVer = String(alignVer);
+      }
+    }
     for (const [article, badge] of interactionBadges) {
-      if (!visible.has(article)) {
+      if (!article.isConnected || !interactionBadgeEnabled) {
         const parent = badge.parentElement;
         badge.remove();
         pruneMetaRow(parent);
@@ -728,7 +825,7 @@
     for (let index = unlinkedReplies.length - 1; index >= 0; index--) {
       const pending = unlinkedReplies[index];
       const expired = Date.now() - pending.time > 15000 || pending.account !== state.account;
-      if (expired || matchUnlinkedReply(state, pending, articles)) unlinkedReplies.splice(index, 1);
+      if (expired || matchUnlinkedReply(state, pending, allTop)) unlinkedReplies.splice(index, 1);
     }
     syncInteractions(state);
   }
@@ -805,6 +902,7 @@
 
   function refresh() {
     refreshQueued = false;
+    lastRefreshAt = performance.now();
     if (!chrome.runtime?.id) {
       stopContentScript();
       return;
@@ -819,9 +917,42 @@
   }
 
   function queueRefresh() {
-    if (refreshQueued || lifecycle.signal.aborted) return;
-    refreshQueued = true;
-    requestAnimationFrame(refresh);
+    if (refreshQueued || refreshTimer || lifecycle.signal.aborted) return;
+    const elapsed = performance.now() - lastRefreshAt;
+    if (elapsed >= 100) {
+      refreshQueued = true;
+      requestAnimationFrame(refresh);
+    } else {
+      refreshTimer = setTimeout(() => {
+        refreshTimer = 0;
+        if (!refreshQueued && !lifecycle.signal.aborted) {
+          refreshQueued = true;
+          requestAnimationFrame(refresh);
+        }
+      }, Math.max(16, Math.round(100 - elapsed)));
+    }
+  }
+
+  function onMutations(muts) {
+    if (!masterEnabled || lifecycle.signal.aborted) return;
+    for (const m of muts) {
+      const t = m.target;
+      if (t.nodeType === 1 && t.closest && t.closest(OURS_SEL)) continue;
+      for (const n of m.addedNodes) {
+        if (n.nodeType !== 1 || isOurs(n)) continue;
+        if (n.matches(REL_NODE) || n.querySelector(REL_NODE)) { queueRefresh(); return; }
+      }
+      for (const n of m.removedNodes) {
+        if (n.nodeType === 1 && typeof n.className === "string" && n.className.includes("x-reply-counter") && t.isConnected) {
+          queueRefresh(); return;
+        }
+      }
+      if (t.nodeType === 1 && t.closest && t.closest('article, [data-xrc-post="1"], [role="dialog"], form')) {
+        for (const n of m.addedNodes) {
+          if (n.nodeType === 1 && !isOurs(n)) { queueRefresh(); return; }
+        }
+      }
+    }
   }
 
   document.addEventListener("click", (event) => {
@@ -895,6 +1026,7 @@
 
   observer.observe(document.body, { childList: true, subtree: true });
   window.addEventListener("popstate", queueRefresh, { signal: lifecycle.signal });
+  window.addEventListener("resize", () => { alignVer++; queueRefresh(); }, { passive: true, signal: lifecycle.signal });
   window.addEventListener("focus", () => {
     const state = interactionState();
     if (state) state.counts = null;

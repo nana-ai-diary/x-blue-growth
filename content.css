@@ -39,35 +39,3 @@
 }
 
 .x-local-interactions + .x-reply-counter { display: none; }
-
-.x-post-format {
-  position: fixed;
-  inset: auto;
-  margin: 0;
-  box-sizing: border-box;
-  padding: 3px;
-  border: 1px solid #b8d8ee;
-  border-radius: 10px;
-  background: #f5faff;
-  color: #0e6aa8;
-  box-shadow: 0 3px 14px rgba(15, 20, 25, 0.16);
-  font: 13px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-}
-
-.x-post-format:popover-open { display: flex; gap: 2px; }
-
-.x-post-format button {
-  border: 0;
-  border-radius: 6px;
-  padding: 5px 9px;
-  color: inherit;
-  background: transparent;
-  font: inherit;
-  cursor: pointer;
-}
-
-.x-post-format button:first-child { font-weight: 700; }
-.x-post-format button:last-child { font-style: italic; }
-.x-post-format button:not(:disabled):hover { background: #dff1fd; }
-.x-post-format button:focus-visible { outline: 2px solid #1d9bf0; outline-offset: -2px; }
-.x-post-format button:disabled { opacity: .5; cursor: default; }
