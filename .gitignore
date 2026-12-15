@@ -1,0 +1,10 @@
+.DS_Store
+Thumbs.db
+*.zip
+*.crx
+*.pem
+__pycache__/
+*.pyc
+.pairing-token
+local-pairing.json
+node_modules/

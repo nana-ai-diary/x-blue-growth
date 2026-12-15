@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <title>X 蓝V增长台 · 曝光流速与互动统计</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body>
+    <header class="app-header">
+      <img class="app-logo" src="icons/icon-48.png" width="32" height="32" alt="">
+      <div class="app-title">
+        <h1>X 蓝V增长台</h1>
+        <p class="subtitle">曝光追踪 · 爆帖流速 · 账号画像 · 双向往来 · v1.3.0</p>
+      </div>
+      <label class="sw big" title="总开关：关闭后暂不统计往来计数，也不显示流速与账号画像">
+        <input id="toggle-master" type="checkbox" data-key="enabled" role="switch" aria-label="插件总开关" checked>
+        <i></i>
+      </label>
+    </header>
+
+    <nav class="app-tabs" role="tablist" aria-label="功能分区">
+      <button type="button" role="tab" id="tab-data" data-tab="data" aria-selected="true" tabindex="0">数据</button>
+      <button type="button" role="tab" id="tab-reply" data-tab="reply" aria-selected="false" tabindex="-1">回复</button>
+      <button type="button" role="tab" id="tab-look" data-tab="look" aria-selected="false" tabindex="-1">显示</button>
+      <button type="button" role="tab" id="tab-fans" data-tab="fans" aria-selected="false" tabindex="-1">粉丝</button>
+      <button type="button" role="tab" id="tab-more" data-tab="more" aria-selected="false" tabindex="-1">设置</button>
+    </nav>
+
+    <main id="app-main">
+      <div id="paused-banner" class="paused-banner" hidden>
+        插件总开关已关闭，X 页面上的往来计数、流速预警与账号画像均已暂停。
+      </div>
+
+      <!-- 1. 数据 -->
+      <section class="tab-pane" id="pane-data" role="tabpanel" aria-labelledby="tab-data" data-pane="data" tabindex="0">
+        <p class="pane-intro">原创奖励进度、每日曝光和粉丝增长，数据只存在你的浏览器里</p>
+        <div id="insight"></div>
+      </section>
+
+      <!-- 2. 回复（仅保留今日已回、互动往来与 Dashboard、每日回复目标） -->
+      <section class="tab-pane" id="pane-reply" role="tabpanel" aria-labelledby="tab-reply" data-pane="reply" hidden>
+        <div class="card pace-card">
+          <div class="counts">
+            <div>
+              <span class="meta-label">今日已回（本浏览器）</span>
+              <strong id="daily-count" class="big-count">0 / 1000</strong>
+            </div>
+            <div class="btn-row">
+              <button id="subtract" type="button" class="btn-chip" aria-label="减少一条">−1</button>
+              <button id="add" type="button" class="btn-chip" aria-label="增加一条">+1</button>
+            </div>
+          </div>
+          <p id="pace-status" class="status-hint" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="card dashboard-card">
+          <div class="dashboard-head">
+            <div class="dashboard-copy">
+              <span class="card-title-sm">互动往来统计</span>
+              <p id="interaction-summary" class="dashboard-sub">浏览 X 帖子和评论区后会自动记录互动统计</p>
+            </div>
+            <div class="btn-row">
+              <button id="open-dashboard" type="button" class="btn-primary btn-compact">打开 Dashboard</button>
+              <button id="sync-now" type="button" class="btn-outline btn-compact" hidden>同步</button>
+            </div>
+          </div>
+
+          <div class="counter-account-row">
+            <select id="account-select" aria-label="切换 X 账号"></select>
+          </div>
+          <p id="dashboard-link-status" class="status-hint" role="status" aria-live="polite"></p>
+
+          <div class="counter-kpi-grid" aria-label="互动概览">
+            <div class="counter-stat">
+              <span>总互动</span>
+              <strong id="stat-total-peers">0</strong>
+              <small id="stat-total-count">0 次</small>
+            </div>
+            <div class="counter-stat mutual">
+              <span>双向</span>
+              <strong id="stat-mutual-peers">0</strong>
+              <small id="stat-mutual-count">0 次</small>
+            </div>
+            <div class="counter-stat outbound">
+              <span>我单向</span>
+              <strong id="stat-outbound-peers">0</strong>
+              <small id="stat-outbound-count">0 次</small>
+            </div>
+            <div class="counter-stat inbound">
+              <span>单向我</span>
+              <strong id="stat-inbound-peers">0</strong>
+              <small id="stat-inbound-count">0 次</small>
+            </div>
+          </div>
+
+          <div class="counter-filter-tabs" role="tablist" aria-label="按互动方向筛选">
+            <button type="button" role="tab" id="cat-mutual" data-category="mutual" aria-selected="true" tabindex="0">双向</button>
+            <button type="button" role="tab" id="cat-outbound" data-category="outbound" aria-selected="false" tabindex="-1">单向别人</button>
+            <button type="button" role="tab" id="cat-inbound" data-category="inbound" aria-selected="false" tabindex="-1">别人单向我</button>
+            <button type="button" role="tab" id="cat-all" data-category="all" aria-selected="false" tabindex="-1">全部</button>
+          </div>
+          <ul id="peer-list" class="counter-peer-list"></ul>
+          <p id="empty-state" class="empty" hidden>暂无该分类的互动记录。浏览 X 帖子和评论区会自动累计。</p>
+        </div>
+
+        <div class="card fold-card">
+          <details class="sub-details" open>
+            <summary>每日回复目标</summary>
+            <form id="pace-settings" class="inline-form">
+              <label class="field-label" for="daily">每天目标条数</label>
+              <div class="input-action-row">
+                <input id="daily" type="number" min="1" max="1000" inputmode="numeric">
+                <button type="submit" class="btn-outline btn-compact">保存</button>
+              </div>
+              <p id="pace-settings-status" class="status-hint" role="status" aria-live="polite"></p>
+            </form>
+          </details>
+        </div>
+      </section>
+
+      <!-- 3. 显示 -->
+      <section class="tab-pane" id="pane-look" role="tabpanel" aria-labelledby="tab-look" data-pane="look" hidden>
+        <section class="lens-sec">
+          <h2>页面功能</h2>
+          <label class="row">
+            <span><b>回我 / 我回往来计数</b><small>在作者下方单栏最前显示双向一级评论次数</small></span>
+            <span class="sw"><input id="toggle-interaction-badge" type="checkbox" role="switch" checked><i></i></span>
+          </label>
+          <label class="row">
+            <span><b>底部操作栏显示浏览量</b><small>在点赞与书签之间补充浏览量图标和数字</small></span>
+            <span class="sw"><input type="checkbox" data-key="grokViews" role="switch" checked><i></i></span>
+          </label>
+        </section>
+
+        <section class="lens-sec">
+          <h2>回复机会雷达</h2>
+          <label class="row">
+            <span><b>标出值得早点回复的帖子 🎯</b><small>时间线「刚发、正在起量、作者粉丝多、方向对口」的帖子左侧加橙线，作者旁标 🎯 抢回复。</small></span>
+            <span class="sw"><input type="checkbox" data-key="radar" role="switch" checked><i></i></span>
+          </label>
+          <div class="row nohover"><span><b>作者至少多少粉丝</b><small>默认 5000，支持写“1万”</small></span></div>
+          <input id="radarMinFollowers" class="txt" type="text" placeholder="5000">
+          <div class="row nohover"><span><b>发出多久以内</b></span></div>
+          <div class="seg">
+            <label><input type="radio" name="radarWindow" data-key="radarWindow" value="30"><span>30 分钟</span></label>
+            <label><input type="radio" name="radarWindow" data-key="radarWindow" value="60" checked><span>1 小时</span></label>
+            <label><input type="radio" name="radarWindow" data-key="radarWindow" value="120"><span>2 小时</span></label>
+          </div>
+          <div class="row nohover"><span><b>只标这些方向的作者</b><small>都不选 = 不限方向，按简介和近期推文判断</small></span></div>
+          <div id="radarDomains" class="chips"></div>
+        </section>
+
+        <section class="lens-sec">
+          <h2>徽标</h2>
+          <label class="row">
+            <span><b>按粉丝量分级配色</b><small>&lt;1k 灰 · 1k 蓝 · 10k 绿 · 100k 橙 · 1M 粉橙</small></span>
+            <span class="sw"><input type="checkbox" data-key="tierColors" role="switch" checked><i></i></span>
+          </label>
+          <label class="row">
+            <span><b>显示粉丝/关注比</b><small>例：比 3.2（粉丝数 ÷ 关注数）</small></span>
+            <span class="sw"><input type="checkbox" data-key="showRatio" role="switch"><i></i></span>
+          </label>
+          <label class="row">
+            <span><b>鼠标悬停显示详情卡</b><small>推文数、注册时长、互动率、近 7 天变化与账号状态</small></span>
+            <span class="sw"><input type="checkbox" data-key="hoverCard" role="switch" checked><i></i></span>
+          </label>
+          <div class="row nohover"><span><b>徽标位置</b><small>单独一行会与“回我 / 我回”合并排在作者下方同一栏</small></span></div>
+          <div class="seg">
+            <label><input type="radio" name="layout" data-key="layout" value="below" checked><span>单独一行</span></label>
+            <label><input type="radio" name="layout" data-key="layout" value="auto"><span>自动</span></label>
+            <label><input type="radio" name="layout" data-key="layout" value="inline"><span>行内</span></label>
+          </div>
+          <div class="row nohover"><span><b>最多显示几个标签</b></span></div>
+          <div class="seg">
+            <label><input type="radio" name="maxTags" data-key="maxTags" value="0"><span>不显示</span></label>
+            <label><input type="radio" name="maxTags" data-key="maxTags" value="1"><span>1 个</span></label>
+            <label><input type="radio" name="maxTags" data-key="maxTags" value="2"><span>2 个</span></label>
+            <label><input type="radio" name="maxTags" data-key="maxTags" value="3" checked><span>3 个</span></label>
+          </div>
+        </section>
+
+        <section class="lens-sec">
+          <h2>标签</h2>
+          <div class="chips">
+            <label class="chip"><input type="checkbox" data-tag="relation" checked><span>互关 / 关注了你</span></label>
+            <label class="chip"><input type="checkbox" data-tag="bigV" checked><span>大V</span></label>
+            <label class="chip"><input type="checkbox" data-tag="domain" checked><span>内容方向</span></label>
+            <label class="chip"><input type="checkbox" data-tag="engaged" checked><span>高互动</span></label>
+            <label class="chip"><input type="checkbox" data-tag="farm" checked><span>疑似互粉号</span></label>
+            <label class="chip"><input type="checkbox" data-tag="newAcct" checked><span>新号</span></label>
+            <label class="chip"><input type="checkbox" data-tag="oldAcct" checked><span>老号</span></label>
+            <label class="chip"><input type="checkbox" data-tag="lowActive" checked><span>低活跃</span></label>
+          </div>
+          <div class="row nohover"><span><b>自定义内容方向</b><small>每行一个：名称=关键词1,关键词2（优先于内置方向）</small></span></div>
+          <textarea id="customDomains" rows="3" placeholder="例：独立开发=独立开发,indie hacker,MRR,SaaS"></textarea>
+        </section>
+
+        <section class="lens-sec">
+          <h2>流速</h2>
+          <label class="row">
+            <span><b>推文流速标</b><small>按每分钟浏览量标 5 档（萌芽 / 起风 / 涌浪 / 烈焰 / 破圈）</small></span>
+            <span class="sw"><input type="checkbox" data-key="flow" role="switch" checked><i></i></span>
+          </label>
+          <label class="row">
+            <span><b>流速动效</b><small>沸腾与喷发两档显示流光和发光动画</small></span>
+            <span class="sw"><input type="checkbox" data-key="flowFx" role="switch" checked><i></i></span>
+          </label>
+          <label class="row">
+            <span><b>头像光环</b><small>按推文流速给作者头像加光环和角标</small></span>
+            <span class="sw"><input type="checkbox" data-key="avatarFx" role="switch" checked><i></i></span>
+          </label>
+          <label class="row">
+            <span><b>让头像转起来</b><small>光环和小图标按流速旋转（默认静态）</small></span>
+            <span class="sw"><input type="checkbox" data-key="avatarSpin" role="switch"><i></i></span>
+          </label>
+          <label class="row">
+            <span><b>隐藏别的插件的流速标</b><small>避免多个流速标在头部重复或遮挡时间</small></span>
+            <span class="sw"><input type="checkbox" data-key="hideForeign" role="switch" checked><i></i></span>
+          </label>
+          <div class="row nohover"><span><b>显示位置</b><small>替换：排进标题行并隐藏别家流速标</small></span></div>
+          <div class="seg">
+            <label><input type="radio" name="flowPos" data-key="flowPos" value="corner" checked><span>替换</span></label>
+            <label><input type="radio" name="flowPos" data-key="flowPos" value="header"><span>头部</span></label>
+            <label><input type="radio" name="flowPos" data-key="flowPos" value="auto"><span>自动</span></label>
+            <label><input type="radio" name="flowPos" data-key="flowPos" value="bar"><span>底部</span></label>
+          </div>
+          <div class="row nohover"><span><b>流速标大小</b></span></div>
+          <div class="seg">
+            <label><input type="radio" name="flowSize" data-key="flowSize" value="m" checked><span>标准</span></label>
+            <label><input type="radio" name="flowSize" data-key="flowSize" value="l"><span>大</span></label>
+            <label><input type="radio" name="flowSize" data-key="flowSize" value="xl"><span>特大</span></label>
+          </div>
+        </section>
+
+        <section class="lens-sec">
+          <h2>主页小工具</h2>
+          <label class="row">
+            <span><b>生成账号名片</b><small>在个人主页按钮栏显示名片图标，可导出体检卡</small></span>
+            <span class="sw"><input type="checkbox" data-key="cardBtn" role="switch" checked><i></i></span>
+          </label>
+          <label class="row">
+            <span><b>推文复盘</b><small>分析该账号已刷到推文的浏览量中位数与发帖时段</small></span>
+            <span class="sw"><input type="checkbox" data-key="reviewBtn" role="switch" checked><i></i></span>
+          </label>
+          <label class="row">
+            <span><b>粉丝构成</b><small>主页一键跳转到粉丝页并自动分析大号占比</small></span>
+            <span class="sw"><input type="checkbox" data-key="fansBtn" role="switch" checked><i></i></span>
+          </label>
+        </section>
+      </section>
+
+      <!-- 4. 粉丝 -->
+      <section class="tab-pane" id="pane-fans" role="tabpanel" aria-labelledby="tab-fans" data-pane="fans" hidden>
+        <section class="lens-sec">
+          <h2>粉丝与关注列表</h2>
+          <label class="row">
+            <span><b>粉丝构成统计条</b><small>粉丝列表顶部显示已统计人数与分档面板入口</small></span>
+            <span class="sw"><input type="checkbox" data-key="fansBar" role="switch" checked><i></i></span>
+          </label>
+          <label class="row">
+            <span><b>打开粉丝页自动加载全部</b><small>关闭时仅在点击“自动加载全部”后滚动加载</small></span>
+            <span class="sw"><input type="checkbox" data-key="fansAuto" role="switch"><i></i></span>
+          </label>
+          <label class="row">
+            <span><b>关注列表分析条</b><small>在“正在关注”列表筛选没回关、疑似互粉与大 V</small></span>
+            <span class="sw"><input type="checkbox" data-key="followsBar" role="switch" checked><i></i></span>
+          </label>
+          <label class="row">
+            <span><b>打开关注页自动加载全部</b><small>默认关闭，按需点击“自动加载全部”</small></span>
+            <span class="sw"><input type="checkbox" data-key="followsAuto" role="switch"><i></i></span>
+          </label>
+          <label class="row">
+            <span><b>列表里淡化疑似互粉号、低活跃号</b><small>鼠标移上去自动恢复清晰</small></span>
+            <span class="sw"><input type="checkbox" data-key="dimLowQuality" role="switch" checked><i></i></span>
+          </label>
+        </section>
+
+        <section class="lens-sec">
+          <h2>粉丝构成分档线</h2>
+          <div class="row nohover"><span><small>用逗号隔开，支持写“1万 / 10k”，默认 3000,10000,30000,50000,100000</small></span></div>
+          <input id="fansLines" class="txt" type="text" placeholder="3000,10000,30000,50000,100000">
+        </section>
+
+        <section class="lens-sec">
+          <h2>新粉丝与评论区</h2>
+          <label class="row">
+            <span><b>通知页标注新粉丝</b><small>在“关注了你”旁标粉丝数与方向标签，大号高亮</small></span>
+            <span class="sw"><input type="checkbox" data-key="notifyMark" role="switch" checked><i></i></span>
+          </label>
+          <div class="row nohover"><span><b>大号提醒线</b><small>默认 10000，支持写“5万”</small></span></div>
+          <input id="notifyLine" class="txt" type="text" placeholder="10000">
+          <label class="row">
+            <span><b>评论区高亮大 V 回复</b><small>万粉以上回复左侧加细金线，优先回大号</small></span>
+            <span class="sw"><input type="checkbox" data-key="replyMark" role="switch" checked><i></i></span>
+          </label>
+          <label class="row">
+            <span><b>评论区淡化低质量回复</b><small>疑似互粉号与低活跃号半透明，悬停恢复</small></span>
+            <span class="sw"><input type="checkbox" data-key="replyDim" role="switch"><i></i></span>
+          </label>
+        </section>
+      </section>
+
+      <!-- 5. 设置 -->
+      <section class="tab-pane" id="pane-more" role="tabpanel" aria-labelledby="tab-more" data-pane="more" hidden>
+        <section class="lens-sec">
+          <h2>原创奖励</h2>
+          <label class="row">
+            <span><b>记录原创内容奖励进度</b><small>打开 X“原创内容奖励”和“账号分析”页时本地记录进度与每日曝光</small></span>
+            <span class="sw"><input type="checkbox" data-key="rewardCard" role="switch" checked><i></i></span>
+          </label>
+          <label class="row">
+            <span><b>每天自动更新</b><small>每天定时后台更新奖励累计与每日曝光，读完即关</small></span>
+            <span class="sw"><input type="checkbox" data-key="rewardAuto" role="switch" checked><i></i></span>
+          </label>
+        </section>
+
+        <section class="lens-sec">
+          <h2>数据页显示哪些卡片</h2>
+          <div id="cardToggles" class="chips"></div>
+        </section>
+
+        <section class="lens-sec">
+          <h2>本地数据</h2>
+          <label class="row">
+            <span><b>记录粉丝数历史</b><small>全部存在浏览器本地，从不上传</small></span>
+            <span class="sw"><input type="checkbox" data-key="trackHistory" role="switch" checked><i></i></span>
+          </label>
+          <div class="row nohover">
+            <span><b>已记录账号历史</b><small>已记录 <b id="histCount">0</b> 个账号</small></span>
+            <button id="clearHist" type="button" class="btn-outline btn-compact">清除历史</button>
+          </div>
+          <details id="history-import-details" class="sub-details">
+            <summary>迁移 / 补录前几天奖励历史</summary>
+            <div class="import-box">
+              <p><b>方式一（推荐）</b>：若此前安装过旧版统计扩展，右键其图标 → 检查 → 控制台运行下面这行代码，复制结果粘贴到下方：</p>
+              <code id="lens-export-cmd" class="code-cmd">chrome.storage.local.get(['fl_reward','fl_daily'],d=&gt;copy(JSON.stringify(d)))</code>
+              <button id="copyLensCmd" type="button" class="btn-outline btn-compact">复制提取命令</button>
+              <p style="margin-top:8px"><b>方式二</b>：按行手填近几天「计入奖励」净增（例如 <code>12/14 +34.1K</code>）：</p>
+              <textarea id="rewardImportInput" rows="4" placeholder="粘贴导出的 JSON，或按行填写：&#10;12/14 +34.1K&#10;12/13 +43.1K&#10;12/12 +35.7K"></textarea>
+              <div class="btn-row wrap">
+                <button id="importRewardBtn" type="button" class="btn-primary btn-compact">导入并刷新图表</button>
+              </div>
+              <p id="rewardImportStatus" class="status-hint" role="status" aria-live="polite"></p>
+            </div>
+          </details>
+        </section>
+
+        <section class="lens-sec">
+          <h2>排查问题</h2>
+          <label class="row">
+            <span><b>页面左下角显示调试条</b><small>显示数据包数、用户数与页面耗时</small></span>
+            <span class="sw"><input type="checkbox" data-key="debug" role="switch"><i></i></span>
+          </label>
+          <div class="row nohover">
+            <span><b>位置诊断</b><small>流速标对齐异常时自动记录</small></span>
+            <button id="copyDiag" type="button" class="btn-outline btn-compact">复制诊断</button>
+          </div>
+          <div class="row nohover">
+            <span><b>奖励页诊断</b><small>最近捕获的奖励与分析响应（已隐去令牌）</small></span>
+            <button id="copyFlow" type="button" class="btn-outline btn-compact">复制诊断</button>
+          </div>
+          <div class="row nohover">
+            <span><b>打开耗时</b><small id="popupPerf">测量中…</small></span>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <span>X 蓝V增长台 · 蓝V 运营数据面板</span>
+      <span>修改即时生效</span>
+    </footer>
+
+    <script src="lens-parse.js"></script>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

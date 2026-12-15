@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>X 互动往来 Dashboard</title>
+  <link rel="stylesheet" href="dashboard.css">
+  <script src="dashboard.js" type="module"></script>
+</head>
+<body>
+  <header class="page-header">
+    <div class="header-inner">
+      <div class="brand">
+        <h1>X 互动往来 Dashboard</h1>
+        <p class="subtitle">仅统计直接留在原帖下的一级评论。点击列头可排序，点击「明细」可查看具体互动帖子。</p>
+      </div>
+      <div class="header-actions">
+        <div class="field-inline">
+          <label for="account-select">当前 X 账号</label>
+          <select id="account-select"></select>
+        </div>
+        <button type="button" id="sync-now-top" class="btn-primary" hidden>立即同步关联扩展</button>
+        <button type="button" id="export-csv" class="btn-secondary">导出 CSV</button>
+        <button type="button" id="export-json" class="btn-secondary">备份 JSON</button>
+        <button type="button" id="import-json" class="btn-secondary">导入 JSON</button>
+        <input type="file" id="import-file" accept=".json,application/json" hidden>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="kpi-grid" aria-label="互动总览">
+      <article class="kpi-card">
+        <span class="kpi-label">全部互动对象</span>
+        <strong class="kpi-value" id="kpi-total-peers">0 人</strong>
+        <span class="kpi-sub" id="kpi-total-detail">回我 0 · 我回 0 · 共 0 次</span>
+      </article>
+      <article class="kpi-card kpi-mutual">
+        <span class="kpi-label">双向互动</span>
+        <strong class="kpi-value" id="kpi-mutual-peers">0 人</strong>
+        <span class="kpi-sub" id="kpi-mutual-detail">回我 0 · 我回 0 · 共 0 次</span>
+      </article>
+      <article class="kpi-card kpi-outbound">
+        <span class="kpi-label">我单向别人</span>
+        <strong class="kpi-value" id="kpi-outbound-peers">0 人</strong>
+        <span class="kpi-sub" id="kpi-outbound-detail">共我主动回复 0 次</span>
+      </article>
+      <article class="kpi-card kpi-inbound">
+        <span class="kpi-label">别人单向我</span>
+        <strong class="kpi-value" id="kpi-inbound-peers">0 人</strong>
+        <span class="kpi-sub" id="kpi-inbound-detail">共对方回复我 0 次</span>
+      </article>
+      <article class="kpi-card kpi-ratio">
+        <span class="kpi-label">双向互动占比</span>
+        <strong class="kpi-value" id="kpi-mutual-rate">0%</strong>
+        <div class="ratio-bar" aria-hidden="true">
+          <span id="bar-mutual" class="seg-mutual"></span>
+          <span id="bar-outbound" class="seg-outbound"></span>
+          <span id="bar-inbound" class="seg-inbound"></span>
+        </div>
+        <span class="kpi-sub" id="kpi-ratio-legend">双向 0 · 单向出 0 · 单向入 0</span>
+      </article>
+    </section>
+
+    <section class="panel" aria-label="互动对象明细表">
+      <div class="toolbar">
+        <div class="tablist" role="tablist" aria-label="按互动关系分类">
+          <button type="button" role="tab" id="tab-all" data-category="all" aria-selected="true" tabindex="0">
+            全部互动 <span class="tab-count" id="count-all">0</span>
+          </button>
+          <button type="button" role="tab" id="tab-mutual" data-category="mutual" aria-selected="false" tabindex="-1">
+            双向互动 <span class="tab-count" id="count-mutual">0</span>
+          </button>
+          <button type="button" role="tab" id="tab-outbound" data-category="outbound" aria-selected="false" tabindex="-1">
+            我单向别人 <span class="tab-count" id="count-outbound">0</span>
+          </button>
+          <button type="button" role="tab" id="tab-inbound" data-category="inbound" aria-selected="false" tabindex="-1">
+            别人单向我 <span class="tab-count" id="count-inbound">0</span>
+          </button>
+        </div>
+
+        <div class="filters">
+          <div class="filter-item">
+            <label for="date-range-select">时间范围</label>
+            <select id="date-range-select">
+              <option value="all">全部累计</option>
+              <option value="today">今天</option>
+              <option value="yesterday">昨天</option>
+              <option value="7d">近 7 天</option>
+              <option value="30d">近 30 天</option>
+              <option value="custom">自定义日期</option>
+            </select>
+          </div>
+          <div id="custom-date-fields" class="custom-dates" hidden>
+            <div class="filter-item">
+              <label for="date-start">开始日期</label>
+              <input type="date" id="date-start">
+            </div>
+            <div class="filter-item">
+              <label for="date-end">结束日期</label>
+              <input type="date" id="date-end">
+            </div>
+          </div>
+          <div class="filter-item">
+            <label for="search-input">搜索用户</label>
+            <input type="search" id="search-input" placeholder="输入昵称或账号筛选…" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="filter-item">
+            <label for="min-count-select">最低总次数</label>
+            <select id="min-count-select">
+              <option value="1">全部（≥ 1 次）</option>
+              <option value="2">≥ 2 次</option>
+              <option value="3">≥ 3 次</option>
+              <option value="5">≥ 5 次</option>
+              <option value="10">≥ 10 次</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div id="peers-panel" role="tabpanel" aria-labelledby="tab-all">
+        <div id="sort-status" class="visually-hidden" role="status"></div>
+        <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="table-caption">
+          <table id="peers-table">
+            <caption id="table-caption" class="visually-hidden">互动用户列表与往来次数</caption>
+            <thead>
+              <tr>
+                <th scope="col" data-type="string" data-key="peer">
+                  <button type="button" commandfor="peers-table" command="--sort" aria-description="Sortable">
+                    <span>用户</span>
+                    <svg class="sort-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M8 3l4 4H4l4-4zm0 10l-4-4h8l-4 4z"/></svg>
+                  </button>
+                </th>
+                <th scope="col" data-type="string" data-key="category">
+                  <button type="button" commandfor="peers-table" command="--sort" aria-description="Sortable">
+                    <span>关系类型</span>
+                    <svg class="sort-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M8 3l4 4H4l4-4zm0 10l-4-4h8l-4 4z"/></svg>
+                  </button>
+                </th>
+                <th scope="col" data-type="number" data-key="received">
+                  <button type="button" commandfor="peers-table" command="--sort" aria-description="Sortable">
+                    <span>对方回我</span>
+                    <svg class="sort-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M8 3l4 4H4l4-4zm0 10l-4-4h8l-4 4z"/></svg>
+                  </button>
+                </th>
+                <th scope="col" data-type="number" data-key="sent">
+                  <button type="button" commandfor="peers-table" command="--sort" aria-description="Sortable">
+                    <span>我回对方</span>
+                    <svg class="sort-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M8 3l4 4H4l4-4zm0 10l-4-4h8l-4 4z"/></svg>
+                  </button>
+                </th>
+                <th scope="col" data-type="number" data-key="total" aria-sort="descending">
+                  <button type="button" commandfor="peers-table" command="--sort" aria-description="Sortable">
+                    <span>总互动</span>
+                    <svg class="sort-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M8 3l4 4H4l4-4zm0 10l-4-4h8l-4 4z"/></svg>
+                  </button>
+                </th>
+                <th scope="col" data-type="number" data-key="diff">
+                  <button type="button" commandfor="peers-table" command="--sort" aria-description="Sortable">
+                    <span>净差（我−他）</span>
+                    <svg class="sort-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M8 3l4 4H4l4-4zm0 10l-4-4h8l-4 4z"/></svg>
+                  </button>
+                </th>
+                <th scope="col" data-type="number" data-key="lastInteractionAt">
+                  <button type="button" commandfor="peers-table" command="--sort" aria-description="Sortable">
+                    <span>最近互动</span>
+                    <svg class="sort-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M8 3l4 4H4l4-4zm0 10l-4-4h8l-4 4z"/></svg>
+                  </button>
+                </th>
+                <th scope="col">明细</th>
+              </tr>
+            </thead>
+            <tbody id="peers-tbody"></tbody>
+          </table>
+        </div>
+        <p id="empty-state" class="empty-state" hidden></p>
+      </div>
+    </section>
+
+    <section class="panel companion-panel" aria-label="关联外部扩展同步">
+      <div class="companion-header">
+        <div>
+          <h2>关联外部扩展（双向数据同步）</h2>
+          <p class="subtitle">如果你同时使用支持互动计数的兼容扩展，可在此配对并双向合并历史与新增互动记录，确保两边数字与 Dashboard 一致。</p>
+        </div>
+        <div class="own-id-box">
+          <span class="muted-label">本扩展 ID</span>
+          <code id="own-id"></code>
+          <button type="button" id="copy-own-id" class="btn-secondary">复制 ID</button>
+        </div>
+      </div>
+
+      <div id="partner-connected" class="partner-row" hidden>
+        <div class="partner-info">
+          <span class="status-dot connected" aria-hidden="true"></span>
+          <div>
+            <strong id="partner-name"></strong>
+            <p id="partner-meta" class="subtitle"></p>
+          </div>
+        </div>
+        <div class="partner-actions">
+          <button type="button" id="sync-now-panel" class="btn-primary">立即双向同步</button>
+          <button type="button" id="unlink-partner" class="btn-ghost danger">断开关联</button>
+        </div>
+      </div>
+
+      <details id="manual-partner-details">
+        <summary class="subtitle" style="cursor:pointer; font-weight:600;">手动输入扩展 ID（兼容扩展通常会自动同步，无需手动填写）</summary>
+        <form id="partner-form" class="partner-form" style="margin-top:10px;">
+          <div class="field-grow">
+            <label for="partner-id-input">输入要关联的扩展 ID（32 位字母）</label>
+            <input type="text" id="partner-id-input" maxlength="64" placeholder="例如：abcdefghijklmnopabcdefghijklmnop" autocomplete="off" spellcheck="false">
+          </div>
+          <button type="submit" id="connect-partner" class="btn-primary">连接并同步</button>
+        </form>
+      </details>
+
+      <p id="sync-feedback" class="feedback" role="status"></p>
+    </section>
+  </main>
+
+  <dialog id="peer-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-header">
+      <div>
+        <h2 id="dialog-title">互动明细</h2>
+        <p id="dialog-subtitle" class="subtitle"></p>
+      </div>
+      <button type="button" id="close-dialog" class="btn-secondary">关闭</button>
+    </div>
+    <ul id="dialog-records" class="record-list"></ul>
+  </dialog>
+</body>
+</html>

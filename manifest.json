@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "X 蓝V增长台 · 曝光流速与互动统计",
+  "version": "1.3.0",
+  "description": "集成爆款推文流速预警、原创曝光追踪、账号画像标签与双向互动往来 Dashboard。",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage", "alarms"],
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "打开 X 蓝V增长台",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "background": { "service_worker": "background.js", "type": "module" },
+  "externally_connectable": {
+    "ids": ["*"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://x.com/*", "https://twitter.com/*"],
+      "js": ["lens-inject.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://x.com/*", "https://twitter.com/*"],
+      "js": ["lens-parse.js", "lens-card.js", "lens.js"],
+      "css": ["lens.css"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://x.com/*", "https://twitter.com/*"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

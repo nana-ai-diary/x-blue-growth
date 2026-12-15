@@ -1,0 +1,41 @@
+.x-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  width: 100%;
+  max-width: 100%;
+  margin: 4px 0 9px;
+}
+
+.x-reply-counter {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: none;
+  max-width: 100%;
+  margin-block: 0;
+  font: 700 11.5px/1 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", system-ui, sans-serif;
+}
+
+.x-reply-counter > span {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(29, 155, 240, 0.13);
+  color: #0e6aa8;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.x-reply-counter > span + span {
+  background: rgba(0, 186, 124, 0.15);
+  color: #0b7a54;
+}
+
+.x-local-interactions + .x-reply-counter { display: none; }
