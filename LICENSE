@@ -1,10 +1,7 @@
 MIT License
 
 Copyright (c) 2026 nana-ai-diary
-
-Portions of the follower profile, velocity analysis, and card generation modules
-are adapted from x-follower-lens (https://github.com/yaohongan/x-follower-lens),
-Copyright (c) 2026 虹安同学, licensed under the MIT License.
+Copyright (c) 2026 虹安同学 (portions adapted from yaohongan/x-follower-lens)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
