@@ -3,7 +3,7 @@
 (function (root) {
   const num = (v) => (typeof v === "number" ? v : Number(v) || 0);
 
-  const DEFAULTS_VER = 2;
+  const DEFAULTS_VER = 3;
   const DEFAULTS = {
     defaultsVer: DEFAULTS_VER,
     enabled: true,        // 总开关
@@ -14,7 +14,7 @@
     trackHistory: true,   // 本地记录粉丝数变化
     dimLowQuality: true,  // 在关注/粉丝列表里淡化疑似互粉号、低活跃号
     flow: true,           // 推文流速标注
-    flowUnit: "min",      // min 分钟流速(/分) / hour 小时流速(/时)
+    flowUnit: "hour",     // hour 小时流速(/h，默认) / min 分钟流速(/分)
     flowMode: "abs",      // abs 绝对流速 / rel 相对流速(按粉丝量折算)
     cardBtn: true,        // 个人主页上显示「生成名片」按钮
     replyMark: true,      // 评论区:大 V 的回复高亮
@@ -46,14 +46,14 @@
     maxTags: 3,           // 徽标里最多显示几个标签(0 = 只显示粉丝数)
     debug: false,         // 左下角调试条
     tags: {
-      relation: true,     // 互关 / 关注了你
-      bigV: true,
-      farm: true,         // 疑似互粉号
-      newAcct: true,
-      oldAcct: true,
-      engaged: true,      // 高互动
-      lowActive: true,
-      domain: false,      // 内容方向(默认关闭，可在显示面板开启)
+      relation: false,    // 互关 / 关注了你（默认隐藏，可在显示面板开启）
+      bigV: false,
+      farm: false,        // 疑似互粉号
+      newAcct: false,
+      oldAcct: false,
+      engaged: false,     // 高互动
+      lowActive: false,
+      domain: false,      // 内容方向
     },
     customDomains: "",    // 自定义方向,每行一个:名称=关键词1,关键词2
   };
@@ -62,11 +62,12 @@
     const s = saved || {};
     const merged = Object.assign({}, DEFAULTS, s, { tags: Object.assign({}, DEFAULTS.tags, s.tags) });
     if ((Number(s.defaultsVer) || 0) < DEFAULTS_VER) {
-      if (s.showFollowers === undefined) merged.showFollowers = false;
-      merged.tags.domain = false;
+      merged.flowUnit = "hour";
+      merged.showFollowers = false;
+      for (const k of Object.keys(DEFAULTS.tags)) merged.tags[k] = false;
       merged.defaultsVer = DEFAULTS_VER;
     }
-    if (merged.flowUnit !== "hour") merged.flowUnit = "min";
+    if (merged.flowUnit !== "min") merged.flowUnit = "hour";
     return merged;
   }
 

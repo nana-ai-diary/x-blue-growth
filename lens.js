@@ -1674,7 +1674,7 @@
   // 悬停信息卡:鼠标放到流速标、头像上的小图标时,立刻显示这条推文的流速信息(不用等浏览器原生提示的 1 秒延迟)
   function flowCardHtml(d) {
     const { flow, trend, views, usual } = d;
-    const isHour = settings && settings.flowUnit === "hour";
+    const isHour = !settings || settings.flowUnit !== "min";
     const MOOD = ["刚冒头", "有人在看", "势头不错", "正在升温", "全面爆发"];
     const rows = [];
     if (isHour) {
@@ -1859,8 +1859,8 @@
 
     const trend = flow.old ? null : P.trendOf(info.obs, flow.rate);
     const arrow = trend ? (trend.dir === "up" ? " ↗" : trend.dir === "down" ? " ↘" : "") : "";
-    const flowUnit = settings.flowUnit === "hour" ? "hour" : "min";
-    const disp = { tier: flow.tier, emoji: flow.emoji, name: flow.name, text: `${P.fmtPace(flow.rate, flowUnit)}${flowUnit === "hour" ? "/时" : "/分"}` };
+    const flowUnit = settings.flowUnit === "min" ? "min" : "hour";
+    const disp = { tier: flow.tier, emoji: flow.emoji, name: flow.name, text: `${P.fmtPace(flow.rate, flowUnit)}${flowUnit === "hour" ? "/h" : "/分"}` };
     flowTier.set(article, flow.tier);
     // key = 结构(档位 + 单位 + 设置);sig0 = 结构 + 数字。
     // 稳态快路径:什么都没变,直接返回,不读任何布局(getComputedStyle / getBoundingClientRect 会强制同步重排)

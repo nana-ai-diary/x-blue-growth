@@ -186,14 +186,14 @@
         <section class="lens-sec">
           <h2>标签</h2>
           <div class="chips">
-            <label class="chip"><input type="checkbox" data-tag="relation" checked><span>互关 / 关注了你</span></label>
-            <label class="chip"><input type="checkbox" data-tag="bigV" checked><span>大V</span></label>
+            <label class="chip"><input type="checkbox" data-tag="relation"><span>互关 / 关注了你</span></label>
+            <label class="chip"><input type="checkbox" data-tag="bigV"><span>大V</span></label>
             <label class="chip"><input type="checkbox" data-tag="domain"><span>内容方向</span></label>
-            <label class="chip"><input type="checkbox" data-tag="engaged" checked><span>高互动</span></label>
-            <label class="chip"><input type="checkbox" data-tag="farm" checked><span>疑似互粉号</span></label>
-            <label class="chip"><input type="checkbox" data-tag="newAcct" checked><span>新号</span></label>
-            <label class="chip"><input type="checkbox" data-tag="oldAcct" checked><span>老号</span></label>
-            <label class="chip"><input type="checkbox" data-tag="lowActive" checked><span>低活跃</span></label>
+            <label class="chip"><input type="checkbox" data-tag="engaged"><span>高互动</span></label>
+            <label class="chip"><input type="checkbox" data-tag="farm"><span>疑似互粉号</span></label>
+            <label class="chip"><input type="checkbox" data-tag="newAcct"><span>新号</span></label>
+            <label class="chip"><input type="checkbox" data-tag="oldAcct"><span>老号</span></label>
+            <label class="chip"><input type="checkbox" data-tag="lowActive"><span>低活跃</span></label>
           </div>
           <div class="row nohover"><span><b>自定义内容方向</b><small>每行一个：名称=关键词1,关键词2（优先于内置方向）</small></span></div>
           <textarea id="customDomains" rows="3" placeholder="例：独立开发=独立开发,indie hacker,MRR,SaaS"></textarea>
@@ -205,10 +205,10 @@
             <span><b>推文流速标</b><small>按推文浏览流速标 5 档（萌芽 / 起风 / 涌浪 / 沸腾 / 喷发）</small></span>
             <span class="sw"><input type="checkbox" data-key="flow" role="switch" checked><i></i></span>
           </label>
-          <div class="row nohover"><span><b>流速单位</b><small>切换显示每分钟或每小时浏览量</small></span></div>
+          <div class="row nohover"><span><b>流速单位</b><small>默认小时流速 (/h)，可切换每分钟流速</small></span></div>
           <div class="seg">
-            <label><input type="radio" name="flowUnit" data-key="flowUnit" value="min" checked><span>分钟流速 (/分)</span></label>
-            <label><input type="radio" name="flowUnit" data-key="flowUnit" value="hour"><span>小时流速 (/时)</span></label>
+            <label><input type="radio" name="flowUnit" data-key="flowUnit" value="hour" checked><span>小时流速 (/h)</span></label>
+            <label><input type="radio" name="flowUnit" data-key="flowUnit" value="min"><span>分钟流速 (/分)</span></label>
           </div>
           <label class="row">
             <span><b>流速动效</b><small>沸腾与喷发两档显示流光和发光动画</small></span>
