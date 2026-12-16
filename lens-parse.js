@@ -3,14 +3,18 @@
 (function (root) {
   const num = (v) => (typeof v === "number" ? v : Number(v) || 0);
 
+  const DEFAULTS_VER = 2;
   const DEFAULTS = {
+    defaultsVer: DEFAULTS_VER,
     enabled: true,        // 总开关
+    showFollowers: false, // 徽标里显示粉丝量（默认关闭，悬停详情卡仍可查看）
     showRatio: false,     // 徽标里显示粉丝/关注比
     tierColors: true,     // 按粉丝量分级配色
     hoverCard: true,      // 悬停详情卡
     trackHistory: true,   // 本地记录粉丝数变化
     dimLowQuality: true,  // 在关注/粉丝列表里淡化疑似互粉号、低活跃号
-    flow: true,           // 推文流速标注(每小时浏览量)
+    flow: true,           // 推文流速标注
+    flowUnit: "min",      // min 分钟流速(/分) / hour 小时流速(/时)
     flowMode: "abs",      // abs 绝对流速 / rel 相对流速(按粉丝量折算)
     cardBtn: true,        // 个人主页上显示「生成名片」按钮
     replyMark: true,      // 评论区:大 V 的回复高亮
@@ -49,14 +53,21 @@
       oldAcct: true,
       engaged: true,      // 高互动
       lowActive: true,
-      domain: true,       // 内容方向(AI编程、出海变现……)
+      domain: false,      // 内容方向(默认关闭，可在显示面板开启)
     },
     customDomains: "",    // 自定义方向,每行一个:名称=关键词1,关键词2
   };
 
   function mergeSettings(saved) {
     const s = saved || {};
-    return Object.assign({}, DEFAULTS, s, { tags: Object.assign({}, DEFAULTS.tags, s.tags) });
+    const merged = Object.assign({}, DEFAULTS, s, { tags: Object.assign({}, DEFAULTS.tags, s.tags) });
+    if ((Number(s.defaultsVer) || 0) < DEFAULTS_VER) {
+      if (s.showFollowers === undefined) merged.showFollowers = false;
+      merged.tags.domain = false;
+      merged.defaultsVer = DEFAULTS_VER;
+    }
+    if (merged.flowUnit !== "hour") merged.flowUnit = "min";
+    return merged;
   }
 
   function readUser(u) {
@@ -573,10 +584,10 @@
     return { recent, ratio, dir: ratio >= 1.3 ? "up" : ratio <= 0.5 ? "down" : "flat" };
   }
 
-  // 标上显示的速度:每分钟被看多少次(rate 是每小时的)
-  function fmtPace(rate) {
-    const m = rate / 60;
-    return m >= 1000 ? (m / 1000).toFixed(m >= 10000 ? 0 : 1).replace(/\.0$/, "") + "k" : m >= 10 ? String(Math.round(m)) : m >= 1 ? m.toFixed(1).replace(/\.0$/, "") : "<1";
+  // 标上显示的速度:rate 是每小时浏览量;unit = "hour" 显示每小时,默认 "min" 显示每分钟
+  function fmtPace(rate, unit) {
+    const v = unit === "hour" ? rate : rate / 60;
+    return v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 0 : 1).replace(/\.0$/, "") + "k" : v >= 10 ? String(Math.round(v)) : v >= 1 ? v.toFixed(1).replace(/\.0$/, "") : "<1";
   }
 
   // TA 平时的水平:同一作者已经"发酵完"(发出 ≥24 小时、≤90 天)的其它推文,浏览量的中位数。样本不足 3 条返回 null。

@@ -568,6 +568,9 @@ ${fe.next ? `<p class="eta">${etaText}</p>` : ""}</div>`;
   }).then((res) => {
     settings = merge(res[KEY]);
     if (res.counterEnabled === false && !res[KEY]) settings.enabled = false;
+    if (res[KEY] && (Number(res[KEY].defaultsVer) || 0) < (P.DEFAULTS.defaultsVer || 2)) {
+      chrome.storage.local.set({ [KEY]: settings }).catch(() => {});
+    }
     const ib = $("toggle-interaction-badge");
     if (ib) ib.checked = res.interactionBadgeEnabled !== false;
     buildRadarChips();

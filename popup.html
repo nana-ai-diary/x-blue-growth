@@ -153,6 +153,10 @@
         <section class="lens-sec">
           <h2>徽标</h2>
           <label class="row">
+            <span><b>显示粉丝量</b><small>在作者下方显示粉丝数徽标（默认关闭，悬停详情卡仍可查看）</small></span>
+            <span class="sw"><input type="checkbox" data-key="showFollowers" role="switch"><i></i></span>
+          </label>
+          <label class="row">
             <span><b>按粉丝量分级配色</b><small>&lt;1k 灰 · 1k 蓝 · 10k 绿 · 100k 橙 · 1M 粉橙</small></span>
             <span class="sw"><input type="checkbox" data-key="tierColors" role="switch" checked><i></i></span>
           </label>
@@ -184,7 +188,7 @@
           <div class="chips">
             <label class="chip"><input type="checkbox" data-tag="relation" checked><span>互关 / 关注了你</span></label>
             <label class="chip"><input type="checkbox" data-tag="bigV" checked><span>大V</span></label>
-            <label class="chip"><input type="checkbox" data-tag="domain" checked><span>内容方向</span></label>
+            <label class="chip"><input type="checkbox" data-tag="domain"><span>内容方向</span></label>
             <label class="chip"><input type="checkbox" data-tag="engaged" checked><span>高互动</span></label>
             <label class="chip"><input type="checkbox" data-tag="farm" checked><span>疑似互粉号</span></label>
             <label class="chip"><input type="checkbox" data-tag="newAcct" checked><span>新号</span></label>
@@ -198,9 +202,14 @@
         <section class="lens-sec">
           <h2>流速</h2>
           <label class="row">
-            <span><b>推文流速标</b><small>按每分钟浏览量标 5 档（萌芽 / 起风 / 涌浪 / 烈焰 / 破圈）</small></span>
+            <span><b>推文流速标</b><small>按推文浏览流速标 5 档（萌芽 / 起风 / 涌浪 / 沸腾 / 喷发）</small></span>
             <span class="sw"><input type="checkbox" data-key="flow" role="switch" checked><i></i></span>
           </label>
+          <div class="row nohover"><span><b>流速单位</b><small>切换显示每分钟或每小时浏览量</small></span></div>
+          <div class="seg">
+            <label><input type="radio" name="flowUnit" data-key="flowUnit" value="min" checked><span>分钟流速 (/分)</span></label>
+            <label><input type="radio" name="flowUnit" data-key="flowUnit" value="hour"><span>小时流速 (/时)</span></label>
+          </div>
           <label class="row">
             <span><b>流速动效</b><small>沸腾与喷发两档显示流光和发光动画</small></span>
             <span class="sw"><input type="checkbox" data-key="flowFx" role="switch" checked><i></i></span>

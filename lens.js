@@ -323,7 +323,7 @@
     if (!on) { if (pill) pill.remove(); return; }
     radarHits.set(id, { score: r.score, at: Date.now() });
     const tip = "回复机会:" + r.why.join(" · ") + "。早点去回复,被作者和他的粉丝看到的机会更大(回复不计入奖励曝光,但能带来关注)";
-    const host = article.querySelector(".fl-badge");
+    const host = article.querySelector(".fl-badge") || article.querySelector(".x-meta-row");
     if (!host) return;
     if (!pill || pill.parentElement !== host) { if (pill) pill.remove(); pill = document.createElement("span"); pill.className = "fl-rd"; pill.textContent = "🎯 抢回复"; host.append(pill); }
     if (pill.title !== tip) pill.title = tip;
@@ -757,7 +757,7 @@
         const name = document.createElement("b"); name.textContent = (big ? "⭐ " : "") + "@" + h;
         item.append(name);
         const built = buildBadge(h, false);
-        if (built) item.append(built.wrap);
+        if (built && built.wrap) item.append(built.wrap);
         row.append(item);
       }
       if (matched.length > 3) { const more = document.createElement("span"); more.className = "fl-notif-more"; more.textContent = `…还有 ${matched.length - 3} 位`; row.append(more); }
@@ -969,10 +969,12 @@
     wrap.addEventListener("mouseenter", () => showTip(wrap));
     wrap.addEventListener("mouseleave", hideTip);
 
-    const main = document.createElement("span");
-    main.className = "fl-main" + (settings.tierColors ? " t" + P.tier(u.followers) : "");
-    main.textContent = `${P.fmt(u.followers)} 粉丝`;
-    wrap.append(main);
+    if (settings.showFollowers) {
+      const main = document.createElement("span");
+      main.className = "fl-main" + (settings.tierColors ? " t" + P.tier(u.followers) : "");
+      main.textContent = `${P.fmt(u.followers)} 粉丝`;
+      wrap.append(main);
+    }
     const risk = P.statusOf(u).risk;
     if (risk >= 1) { const dot = document.createElement("span"); dot.className = "fl-dot r" + risk; dot.setAttribute("aria-hidden", "true"); wrap.append(dot); }
 
@@ -1001,6 +1003,7 @@
         wrap.append(el);
       }
     }
+    if (!wrap.children.length) return { wrap: null, list };
     return { wrap, list };
   }
 
@@ -1173,7 +1176,10 @@
     }
 
     const built = buildBadge(handle, false);
-    if (!built) return;
+    if (!built || !built.wrap) {
+      if (rec) placed.delete(un);
+      return;
+    }
     let line = null;
     if (settings.layout === "below") {
       line = placeBelow(un, built.wrap, preSlotAnchor);
@@ -1199,8 +1205,10 @@
     if (old) old.remove();
     const built = buildBadge(handle, compact);
     if (!built) return;
-    built.wrap.dataset.flSig = sig;
-    if (anchor) anchor.append(built.wrap);
+    if (built.wrap) {
+      built.wrap.dataset.flSig = sig;
+      if (anchor) anchor.append(built.wrap);
+    }
     cell.classList.toggle("fl-dim", settings.dimLowQuality && P.shouldDim(built.list));
   }
 
@@ -1666,9 +1674,14 @@
   // 悬停信息卡:鼠标放到流速标、头像上的小图标时,立刻显示这条推文的流速信息(不用等浏览器原生提示的 1 秒延迟)
   function flowCardHtml(d) {
     const { flow, trend, views, usual } = d;
+    const isHour = settings && settings.flowUnit === "hour";
     const MOOD = ["刚冒头", "有人在看", "势头不错", "正在升温", "全面爆发"];
     const rows = [];
-    rows.push(["每分钟被看", `<b>${flow.rate / 60 >= 10 ? Math.round(flow.rate / 60) : (flow.rate / 60).toFixed(1)} 次</b>`]);
+    if (isHour) {
+      rows.push(["每小时被看", `<b>${flow.rate >= 10 ? Math.round(flow.rate).toLocaleString() : flow.rate.toFixed(1)} 次</b>`]);
+    } else {
+      rows.push(["每分钟被看", `<b>${flow.rate / 60 >= 10 ? Math.round(flow.rate / 60) : (flow.rate / 60).toFixed(1)} 次</b>`]);
+    }
     rows.push(["累计被看", Number(views).toLocaleString() + " 次"]);
     rows.push(["已发出", fmtAge(flow.ageH)]);
     if (usual) {
@@ -1676,8 +1689,15 @@
       const t = x >= 10 ? Math.round(x) : x.toFixed(1).replace(/\.0$/, "");
       rows.push(["比 TA 平时", flow.ageH < 24 ? `<b>已是 ${t} 倍</b>(还在涨)` : `<b>${t} 倍</b>`]);
     }
-    if (trend) rows.push(["近段走势", `约 ${(trend.recent / 60).toFixed(trend.recent >= 600 ? 0 : 1)} 次/分钟 ${trend.dir === "up" ? '<span class="up">↗ 越传越快</span>' : trend.dir === "down" ? '<span class="down">↘ 慢下来了</span>' : "和全程差不多"}`]);
-    const scale = `<div class="fl-tip-r"><span>速度刻度</span><b style="font-weight:400;font-size:11.5px">🌱&lt;0.3 🍃&lt;1.5 🌊&lt;8 🔥&lt;40 🌋≥40(次/分钟)</b></div>`;
+    if (trend) {
+      const recentVal = isHour ? trend.recent : trend.recent / 60;
+      const recentStr = recentVal >= 10 ? Math.round(recentVal).toLocaleString() : recentVal.toFixed(1);
+      const unitStr = isHour ? "次/小时" : "次/分钟";
+      rows.push(["近段走势", `约 ${recentStr} ${unitStr} ${trend.dir === "up" ? '<span class="up">↗ 越传越快</span>' : trend.dir === "down" ? '<span class="down">↘ 慢下来了</span>' : "和全程差不多"}`]);
+    }
+    const scale = isHour
+      ? `<div class="fl-tip-r"><span>速度刻度</span><b style="font-weight:400;font-size:11.5px">🌱&lt;18 🍃&lt;90 🌊&lt;480 🔥&lt;2.4k 🌋≥2.4k(次/小时)</b></div>`
+      : `<div class="fl-tip-r"><span>速度刻度</span><b style="font-weight:400;font-size:11.5px">🌱&lt;0.3 🍃&lt;1.5 🌊&lt;8 🔥&lt;40 🌋≥40(次/分钟)</b></div>`;
     const notes = [
       "速度 = 累计被看 ÷ 已发出的时长",
       usual ? `“TA 平时” = 这位作者发出一天以上的 ${usual.n} 条推文,浏览量的中位数` : "",
@@ -1839,11 +1859,12 @@
 
     const trend = flow.old ? null : P.trendOf(info.obs, flow.rate);
     const arrow = trend ? (trend.dir === "up" ? " ↗" : trend.dir === "down" ? " ↘" : "") : "";
-    const disp = { tier: flow.tier, emoji: flow.emoji, name: flow.name, text: `${P.fmtPace(flow.rate)}/分` };
+    const flowUnit = settings.flowUnit === "hour" ? "hour" : "min";
+    const disp = { tier: flow.tier, emoji: flow.emoji, name: flow.name, text: `${P.fmtPace(flow.rate, flowUnit)}${flowUnit === "hour" ? "/时" : "/分"}` };
     flowTier.set(article, flow.tier);
-    // key = 结构(档位 + 设置);sig0 = 结构 + 数字。
+    // key = 结构(档位 + 单位 + 设置);sig0 = 结构 + 数字。
     // 稳态快路径:什么都没变,直接返回,不读任何布局(getComputedStyle / getBoundingClientRect 会强制同步重排)
-    const key = `${disp.tier}|${settingsVer}`;
+    const key = `${disp.tier}|${flowUnit}|${settingsVer}`;
     const sig0 = `${key}|${disp.text}|${arrow}`;
     if (old && old.isConnected && old.dataset.flSig0 === sig0) return;
     flowCardData.set(article, { flow, trend, views: info.views, id, author: info.author });
