@@ -3,14 +3,14 @@
 (function (root) {
   const num = (v) => (typeof v === "number" ? v : Number(v) || 0);
 
-  const DEFAULTS_VER = 3;
+  const DEFAULTS_VER = 4;
   const DEFAULTS = {
     defaultsVer: DEFAULTS_VER,
     enabled: true,        // 总开关
-    showFollowers: false, // 徽标里显示粉丝量（默认关闭，悬停详情卡仍可查看）
+    showFollowers: false, // 徽标里显示粉丝量（默认关闭）
     showRatio: false,     // 徽标里显示粉丝/关注比
-    tierColors: true,     // 按粉丝量分级配色
-    hoverCard: true,      // 悬停详情卡
+    tierColors: false,    // 按粉丝量分级配色（默认关闭）
+    hoverCard: false,     // 悬停详情卡（默认关闭）
     trackHistory: true,   // 本地记录粉丝数变化
     dimLowQuality: true,  // 在关注/粉丝列表里淡化疑似互粉号、低活跃号
     flow: true,           // 推文流速标注
@@ -21,7 +21,7 @@
     replyDim: false,      // 评论区:疑似互粉号/低活跃号的回复淡化(默认关)
     grokViews: true,      // 在 Grok 图标旁显示帖子浏览量
     cardsHidden: "",     // 弹窗「数据」页里隐藏的卡片 id(逗号分隔):reward / daily / replies / followers
-    radar: true,          // 回复机会雷达:时间线里「刚发、正在起量、作者粉丝多、方向对口」的帖子标 🎯,值得早点去回复
+    radar: false,         // 回复机会雷达（默认关闭，可在显示面板开启）:时间线里「刚发、正在起量、作者粉丝多、方向对口」的帖子标 🎯,值得早点去回复
     radarMinFollowers: 5000,   // 作者至少这么多粉丝才标
     radarWindow: 60,      // 发出多少分钟以内才标
     radarDomains: "",     // 只标这些内容方向的作者(逗号分隔的方向 key);空 = 不限
@@ -38,7 +38,7 @@
     followsAuto: false,   // 同上,"正在关注"列表(默认关)
     flowSize: "m",        // 流速标大小:m 标准 / l 大 / xl 特大
     avatarSpin: false,    // 头像环转起来(默认静态,不晃眼)
-    avatarFx: true,       // 头像特效:按这条推文的流速,给作者头像加圈和小角色
+    avatarFx: false,      // 头像特效（默认关闭）:按这条推文的流速,给作者头像加圈和小角色
     flowFx: true,         // 流速动效:🚀 火箭和 ⚡ 光速两档带流光、发光等动画
     hideForeign: true,    // 有我们的流速标时,把别的插件的流速标隐藏掉(换成我们的,不再重复、也不会遮挡时间)
     flowPos: "corner",    // 流速位置:corner 替换(默认,排进标题行 + 隐藏别人的)/ header 头部(让到别人的左边)/ auto 自动 / bar 底部
@@ -60,13 +60,20 @@
 
   function mergeSettings(saved) {
     const s = saved || {};
+    const v = Number(s.defaultsVer) || 0;
     const merged = Object.assign({}, DEFAULTS, s, { tags: Object.assign({}, DEFAULTS.tags, s.tags) });
-    if ((Number(s.defaultsVer) || 0) < DEFAULTS_VER) {
+    if (v < 3) {
       merged.flowUnit = "hour";
       merged.showFollowers = false;
       for (const k of Object.keys(DEFAULTS.tags)) merged.tags[k] = false;
-      merged.defaultsVer = DEFAULTS_VER;
     }
+    if (v < 4) {
+      merged.radar = false;
+      merged.tierColors = false;
+      merged.hoverCard = false;
+      merged.avatarFx = false;
+    }
+    merged.defaultsVer = DEFAULTS_VER;
     if (merged.flowUnit !== "min") merged.flowUnit = "hour";
     return merged;
   }
