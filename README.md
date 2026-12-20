@@ -1,5 +1,7 @@
 # X 蓝V增长台（X Blue Growth）
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 一款面向 **X（Twitter）蓝 V 创作者与增长运营** 的轻量 Chrome 扩展（Manifest V3）：已深度适配 **新版 X 网页端改版**，帮你在一个面板里同时看清 **爆帖流速、隐藏的浏览量、账号画像、原创曝光进度** 以及 **谁和你双向互动**。
 
 > 纯前端、零后端服务器、数据 100% 保存在你自己的本地浏览器，不上传任何账号信息或浏览记录。
@@ -80,7 +82,8 @@
 
 ---
 
-## 致谢与开源协议
+## 致谢与许可证
 
-- 本项目以 [MIT License](LICENSE) 开源。
+- 本项目原创部分采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（source-available 协议，非 OSI 开源协议，详见 [the-shop/mitnc](https://github.com/the-shop/mitnc)）。
+- 上游改编模块保留原有 MIT License 声明，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - 账号画像、流速模型与数据卡片模块部分改编自开源项目 [yaohongan/x-follower-lens](https://github.com/yaohongan/x-follower-lens)（MIT License），特此致谢。
